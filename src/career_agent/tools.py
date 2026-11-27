@@ -1,9 +1,14 @@
-"""Read-only tools over the mock dataset: get_profile, search_vacancies, analyze_match.
+"""Agent tools over the mock dataset.
 
-Every tool call goes through `validate_args` first: malformed arguments are
-rejected before any tool code runs. Tools return plain JSON-serialisable dicts
-(they become tool results for the model) and signal problems with ToolError.
-Matching and scoring are deterministic code, not the LLM.
+Read tools (Week 12): get_profile, search_vacancies, analyze_match.
+Draft tools (Week 13): build_learning_plan, draft_resume. They write only to
+the agent state.
+
+Every call goes through `run_tool`: unknown tool -> argument validation ->
+permission check -> execution. Malformed or unauthorised calls are rejected
+before any tool code runs. Tools return plain JSON-serialisable dicts (they
+become tool results for the model) and signal problems with ToolError.
+Matching, scoring, planning and resume assembly are deterministic code, not the LLM.
 """
 
 from __future__ import annotations
@@ -14,6 +19,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
 
 from .data import CITIES, CITY_ALIASES, DataStore, Vacancy
+from .permissions import DEFAULT_POLICY, ToolPolicy, check_permission
+from .state import AgentState
 
 CLOSE_MAX_DAYS = 14  # a missing skill counts as "close" if learnable within this many days
 REQUIRED_WEIGHT, NICE_WEIGHT = 80, 20  # score = up to 80 for required + up to 20 for nice-to-have
@@ -52,11 +59,14 @@ class GetProfileArgs(_Args):
 
 
 class SearchVacanciesArgs(_Args):
-    query: str = Field(min_length=2, max_length=100)
-    city: str | None = None
-    level: Literal["intern", "junior", "middle", "senior"] | None = None
-    remote: StrictBool | None = None
-    limit: StrictInt = Field(default=5, ge=1, le=10)
+    query: str = Field(
+        min_length=2, max_length=100,
+        description="Role words and/or skills, English or Russian, e.g. 'junior data analyst' or 'SQL Tableau'.",
+    )
+    city: str | None = Field(default=None, description=f"One of: {', '.join(CITIES)}. Omit to search all cities.")
+    level: Literal["intern", "junior", "middle", "senior"] | None = Field(default=None, description="Seniority filter.")
+    remote: StrictBool | None = Field(default=None, description="true = remote only, false = on-site only.")
+    limit: StrictInt = Field(default=5, ge=1, le=10, description="Maximum number of vacancies to return.")
 
     @field_validator("city")
     @classmethod
@@ -70,13 +80,36 @@ class SearchVacanciesArgs(_Args):
 
 
 class AnalyzeMatchArgs(_Args):
-    vacancy_id: StrictInt = Field(ge=1)
+    vacancy_id: StrictInt = Field(ge=1, description="Vacancy id from search_vacancies.")
+
+
+class BuildLearningPlanArgs(_Args):
+    skills: list[str] = Field(
+        min_length=1, max_length=8,
+        description="Skills to learn, usually the 'close' skills from analyze_match.",
+    )
+    days: StrictInt = Field(ge=1, le=60, description="Days available for learning.")
+
+    @field_validator("skills")
+    @classmethod
+    def _non_empty_names(cls, value: list[str]) -> list[str]:
+        names = [v.strip() for v in value]
+        if any(not n or len(n) > 40 for n in names):
+            raise ValueError("each skill must be 1-40 characters")
+        return names
+
+
+class DraftResumeArgs(_Args):
+    vacancy_id: StrictInt = Field(ge=1, description="Vacancy the resume is tailored to.")
+    language: Literal["en", "ru"] = Field(default="en", description="Resume language.")
 
 
 ARG_MODELS: dict[str, type[_Args]] = {
     "get_profile": GetProfileArgs,
     "search_vacancies": SearchVacanciesArgs,
     "analyze_match": AnalyzeMatchArgs,
+    "build_learning_plan": BuildLearningPlanArgs,
+    "draft_resume": DraftResumeArgs,
 }
 
 
@@ -251,17 +284,160 @@ def analyze_match(store: DataStore, args: AnalyzeMatchArgs) -> dict[str, Any]:
     }
 
 
+def build_learning_plan(store: DataStore, args: BuildLearningPlanArgs, state: AgentState) -> dict[str, Any]:
+    """Day-by-day plan for skills that can be learned from a confirmed skill.
+
+    Shortest skills first, back to back. Skills that do not fit into `days`, that
+    the user already has, or that have no related confirmed skill are reported
+    separately: the plan never pretends something can be learned that cannot.
+    """
+    wanted: list[str] = []
+    for name in args.skills:
+        skill = store.skills.normalize(name)
+        if skill is None:
+            raise ToolError("invalid_arguments", f"unknown skill {name!r}")
+        if skill not in wanted:
+            wanted.append(skill)
+
+    have = store.profile.confirmed_skills
+    already_known = [s for s in wanted if s in have]
+    learnable, no_path = [], []
+    for skill in wanted:
+        if skill in have:
+            continue
+        options = [(d, k) for k in have if (d := store.skills.days_between(k, skill)) is not None]
+        if options:
+            days, source = min(options)
+            learnable.append({"skill": skill, "learn_from": source, "days": days})
+        else:
+            no_path.append(skill)
+
+    schedule, does_not_fit, day = [], [], 1
+    for item in sorted(learnable, key=lambda i: (i["days"], i["skill"])):
+        if day + item["days"] - 1 > args.days:
+            does_not_fit.append(item)
+            continue
+        schedule.append({
+            **item,
+            "day_from": day,
+            "day_to": day + item["days"] - 1,
+            "goal": f"Learn {item['skill']} building on {item['learn_from']}; finish with a small practice task.",
+        })
+        day += item["days"]
+
+    result: dict[str, Any] = {
+        "days_available": args.days,
+        "days_planned": day - 1,
+        "schedule": schedule,
+        "does_not_fit": does_not_fit,
+        "already_known": already_known,
+        "no_related_skill": no_path,
+    }
+    if not schedule:
+        result["plan_id"] = None
+        result["message"] = "Nothing could be scheduled; see does_not_fit / no_related_skill."
+        return result
+
+    plan_id = state.next_id("plan", state.learning_plans)
+    result["plan_id"] = plan_id
+    state.learning_plans[plan_id] = result
+    return result
+
+
+LANGUAGE_SKILLS = {"English", "Kazakh"}  # listed under Languages, not Skills
+RESUME_HEADINGS = {
+    "en": {"summary": "Summary", "skills": "Skills", "experience": "Experience",
+           "projects": "Projects", "education": "Education", "languages": "Languages", "present": "present"},
+    "ru": {"summary": "О себе", "skills": "Навыки", "experience": "Опыт работы",
+           "projects": "Проекты", "education": "Образование", "languages": "Языки", "present": "н.в."},
+}
+CITY_RU = {"Almaty": "Алматы", "Astana": "Астана", "Shymkent": "Шымкент", "Karaganda": "Караганда"}
+
+
+def draft_resume(store: DataStore, args: DraftResumeArgs, state: AgentState) -> dict[str, Any]:
+    """Resume draft for one vacancy, assembled only from confirmed profile facts.
+
+    Vacancy-relevant skills go first. Unconfirmed skills and the vacancy's
+    requirements the user does not have are reported, never written into the draft.
+    """
+    v = store.vacancies.get(args.vacancy_id)
+    if v is None:
+        raise ToolError("not_found", f"vacancy {args.vacancy_id} does not exist")
+
+    p = store.profile
+    have = p.confirmed_skills
+    wanted = v.required_skills + [s for s in v.nice_to_have if s not in v.required_skills]
+    relevant = [s for s in wanted if s in have]
+    others = [s.name for s in p.skills if s.confirmed and s.name not in relevant]
+    skills = [s for s in relevant + others if s not in LANGUAGE_SKILLS]
+
+    h = RESUME_HEADINGS[args.language]
+    top = ", ".join(relevant[:3] or skills[:3])
+    if args.language == "ru":
+        summary = (f"Кандидат на позицию {v.title} в {v.company}, {CITY_RU[p.city]}. "
+                   f"Практический опыт: {top}.")
+    else:
+        summary = (f"{p.target_role} candidate based in {p.city}, applying for {v.title} at {v.company}. "
+                   f"Hands-on experience with {top}.")
+
+    lines = [f"# {p.name}", "", f"## {h['summary']}", summary, "", f"## {h['skills']}", ", ".join(skills)]
+    if p.experience:
+        lines += ["", f"## {h['experience']}"]
+        for e in p.experience:
+            lines.append(f"- **{e.title}**, {e.company} ({e.start} – {e.end or h['present']}): {e.summary}")
+    if p.projects:
+        lines += ["", f"## {h['projects']}"]
+        lines += [f"- **{pr.title}**: {pr.summary}" for pr in p.projects]
+    if p.education:
+        lines += ["", f"## {h['education']}"]
+        lines += [f"- {ed.degree}, {ed.institution}" for ed in p.education]
+    lines += ["", f"## {h['languages']}", ", ".join(p.languages)]
+
+    resume_id = state.next_id("resume", state.resumes)
+    draft = {
+        "resume_id": resume_id,
+        "vacancy_id": v.id,
+        "language": args.language,
+        "text": "\n".join(lines),
+        "skills_used": skills,
+        "missing_for_vacancy": [s for s in v.required_skills if s not in have],
+        "excluded_unconfirmed": [s.name for s in p.skills if not s.confirmed],
+        "note": "Built from confirmed profile facts only. Experience text is copied from the profile as is.",
+    }
+    state.resumes[resume_id] = draft
+    return draft
+
+
 TOOL_FUNCTIONS = {
     "get_profile": get_profile,
     "search_vacancies": search_vacancies,
     "analyze_match": analyze_match,
+    "build_learning_plan": build_learning_plan,
+    "draft_resume": draft_resume,
 }
+STATE_TOOLS = {"build_learning_plan", "draft_resume"}  # these receive the agent state
 
 
-def run_tool(store: DataStore, tool: str, raw_args: Any) -> dict[str, Any]:
-    """Validate, then execute. Always returns a dict; errors become {'error', 'message'}."""
+def run_tool(
+    store: DataStore,
+    tool: str,
+    raw_args: Any,
+    state: AgentState | None = None,
+    policy: ToolPolicy = DEFAULT_POLICY,
+) -> dict[str, Any]:
+    """The single execution path: unknown tool -> validate -> permission -> run.
+
+    Always returns a dict; errors become {'error', 'message'} so the agent can react.
+    """
+    state = state if state is not None else AgentState()
     try:
+        if tool not in TOOL_FUNCTIONS:
+            raise ToolError("unknown_tool", f"no tool named {tool!r}")
         args = validate_args(tool, raw_args)
-        return TOOL_FUNCTIONS[tool](store, args)
+        decision = check_permission(tool, state, policy)
+        if not decision.allowed:
+            raise ToolError("permission_denied", decision.reason)
+        func = TOOL_FUNCTIONS[tool]
+        return func(store, args, state) if tool in STATE_TOOLS else func(store, args)
     except ToolError as exc:
         return exc.to_dict()

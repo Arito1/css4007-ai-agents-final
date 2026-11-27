@@ -2,7 +2,7 @@
 
 An autonomous job-search agent for the Kazakhstan job market: the user gives a goal ("Junior Data Analyst in Almaty"). The agent then searches vacancies, analyses the skill match and decides between a learning plan and a tailored resume, and it prepares an application only with the user's approval. Design: [reports/proposal.md](reports/proposal.md). Progress: `reports/week-NN.md`.
 
-**Status (Week 12):** the Claude API adapter, a fictional mock dataset (`data/`) and three validated read-only tools (`get_profile`, `search_vacancies`, `analyze_match`) are done. LLM tool selection comes in Week 13 and the agent loop in Week 14.
+**Status (Week 13):** five tools (three read, two draft) are registered with Claude through JSON schemas. The model chooses the tools, and the code validates every call and checks it against a permission table before it runs. A multi-step loop feeds the tool results back to the model until it answers or hits a limit. Next: explicit planning and replanning (Week 14), then approval and guardrails (Week 15).
 
 ### Setup
 
@@ -18,8 +18,13 @@ copy .env.example .env          # macOS/Linux: cp .env.example .env — then set
 ### Run
 
 ```bash
-python -m career_agent ask "What skills does a Junior Data Analyst need in Almaty?"
+python -m career_agent run "I want a Junior Data Analyst job in Almaty. Prepare a resume for the best vacancy."
+python -m career_agent run --read-only "Compare vacancies 1 and 3"   # read tools only
+python -m career_agent tools                                         # tools and permission levels
+python -m career_agent ask "What skills does a Junior Data Analyst need?"   # one request, no tools
 ```
+
+`run` prints the answer to stdout, and the tool log and a summary line (stop reason, steps, tool calls, drafts, tokens) to stderr. Limits: `--max-steps` (default 8) and `--max-tool-calls` (default 15).
 
 ### Test
 
@@ -34,12 +39,34 @@ npm test        # instructor starter checks (Node 22+)
 |---|---|
 | `src/career_agent/config.py` | Settings from environment / `.env`, with validation; the API key is never printed |
 | `src/career_agent/llm.py` | Claude adapter: `ClaudeClient.complete(messages, system, tools)` → `LLMResponse` (text, tool calls, usage); API failures become a classified `LLMError` (retryable or not) |
-| `src/career_agent/cli.py` | CLI entry point (`ask`) |
+| `src/career_agent/cli.py` | CLI entry point (`run`, `tools`, `ask`) |
+| `src/career_agent/agent.py` | `run_agent`: the multi-step tool-use loop with step and tool-call limits and a stop reason |
+| `src/career_agent/registry.py` | Tool descriptions and input schemas for Claude, generated from the validation models |
+| `src/career_agent/permissions.py` | Permission table and `check_permission` (read / draft / consequential, default deny) |
+| `src/career_agent/state.py` | `AgentState`: drafts, recorded approvals, tool execution log |
 | `src/career_agent/data.py` | Loads and validates the mock dataset; skill aliases and "learnable in N days" relations |
-| `src/career_agent/tools.py` | Tools: `get_profile`, `search_vacancies`, `analyze_match`. `validate_args` rejects malformed arguments before a tool runs; `run_tool` returns a result or `{"error", "message"}` |
+| `src/career_agent/tools.py` | Tools: `get_profile`, `search_vacancies`, `analyze_match`, `build_learning_plan`, `draft_resume`. `run_tool` is the only execution path: unknown tool → `validate_args` → `check_permission` → run; it returns a result or `{"error", "message"}` |
 | `data/` | Fictional profile, 30 vacancies and the skill graph ([data/README.md](data/README.md)) |
 | `tests/test_llm.py` | Adapter and config tests |
 | `tests/test_tools.py` | Dataset, argument validation and tool behaviour tests |
+| `tests/test_agent.py` | Draft tools, schemas, permissions and the agent loop with a scripted fake model |
+
+### Tool permissions
+
+The model can ask for any tool, but `run_tool` checks every call in code before it runs. A tool without a table entry is denied.
+
+| Tool | Level | Operations |
+|---|---|---|
+| `get_profile` | read | reads the profile; confirmed and unconfirmed skills are separated |
+| `search_vacancies` | read | reads the vacancy list |
+| `analyze_match` | read | reads one vacancy and the skill graph |
+| `build_learning_plan` | draft | reads the skill graph; writes a plan to the agent state only |
+| `draft_resume` | draft | reads confirmed profile facts; writes a draft to the agent state only |
+| `save_application` | consequential | writes an application record to the local store; runs only with a recorded human approval for that exact action (implemented in Week 15) |
+
+- No tool has network, file-system or shell access.
+- `--read-only` runs offer the model only the read tools. A draft tool requested anyway is denied with `permission_denied`.
+- A run may create at most 5 drafts.
 
 ### How matching works (`analyze_match`)
 

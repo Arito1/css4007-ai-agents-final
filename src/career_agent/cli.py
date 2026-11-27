@@ -1,17 +1,24 @@
 """Command-line entry point.
 
-Week 11: a single LLM request (no tools yet), to prove the integration works:
-
-    python -m career_agent ask "What skills does a Junior Data Analyst need in Almaty?"
+    python -m career_agent run "Find me a junior data analyst job in Almaty"   # agent with tools
+    python -m career_agent run --read-only "..."                               # read tools only
+    python -m career_agent tools                                               # tools and permissions
+    python -m career_agent ask "What skills does a data analyst need?"         # one plain request
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
+from .agent import AgentLimits, run_agent
 from .config import ConfigError, load_settings
+from .data import DataError
 from .llm import ClaudeClient, LLMError
+from .permissions import DEFAULT_POLICY, ToolPolicy
+from .registry import permission_table
+from .state import ToolEvent
 
 SYSTEM_PROMPT = (
     "You are JumysAI Career Agent, a career assistant for job seekers in Kazakhstan. "
@@ -58,15 +65,74 @@ def ask(question: str, client=None) -> int:
     return 0
 
 
+def _print_event(event: ToolEvent) -> None:
+    arguments = json.dumps(event.arguments, ensure_ascii=False)
+    print(f"[step {event.step}] {event.tool}({arguments}) -> {event.status}: {event.detail}", file=sys.stderr)
+
+
+def run(goal: str, client=None, *, read_only: bool = False, limits: AgentLimits = AgentLimits()) -> int:
+    goal = goal.strip()
+    if not goal:
+        print("Error: the goal is empty.", file=sys.stderr)
+        return 2
+    if len(goal) > MAX_QUESTION_CHARS:
+        print(f"Error: the goal is longer than {MAX_QUESTION_CHARS} characters.", file=sys.stderr)
+        return 2
+
+    policy = ToolPolicy.read_only() if read_only else DEFAULT_POLICY
+    try:
+        client = client or ClaudeClient(load_settings())
+        result = run_agent(goal, client, policy=policy, limits=limits, on_event=_print_event)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
+    except DataError as exc:
+        print(f"Data error: {exc}", file=sys.stderr)
+        return 2
+
+    if result.answer:
+        print(result.answer)
+    if result.stop_reason == "llm_error":
+        print(f"Model error: {result.error}", file=sys.stderr)
+    drafts = list(result.state.learning_plans) + list(result.state.resumes)
+    print(
+        f"\n[stop={result.stop_reason} steps={result.steps} tool_calls={result.tool_calls} "
+        f"drafts={','.join(drafts) or '-'} input_tokens={result.input_tokens} "
+        f"output_tokens={result.output_tokens}]",
+        file=sys.stderr,
+    )
+    return 0 if result.stop_reason == "completed" else 1
+
+
+def show_tools() -> int:
+    for row in permission_table():
+        print(f"{row['tool']:<20} {row['permission']:<14} {row['implemented']:<8} {row['operations']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="career_agent", description="JumysAI Career Agent")
     sub = parser.add_subparsers(dest="command", required=True)
-    ask_parser = sub.add_parser("ask", help="send one question to the model")
+    ask_parser = sub.add_parser("ask", help="send one question to the model (no tools)")
     ask_parser.add_argument("question")
+    run_parser = sub.add_parser("run", help="let the agent reach a goal with tools")
+    run_parser.add_argument("goal")
+    run_parser.add_argument("--read-only", action="store_true", help="allow read tools only")
+    run_parser.add_argument("--max-steps", type=int, default=AgentLimits.max_steps)
+    run_parser.add_argument("--max-tool-calls", type=int, default=AgentLimits.max_tool_calls)
+    sub.add_parser("tools", help="list tools and their permission levels")
     args = parser.parse_args(argv)
 
     if args.command == "ask":
         return ask(args.question)
+    if args.command == "run":
+        if not (1 <= args.max_steps <= 20 and 1 <= args.max_tool_calls <= 40):
+            print("Error: --max-steps must be 1-20 and --max-tool-calls 1-40.", file=sys.stderr)
+            return 2
+        limits = AgentLimits(max_steps=args.max_steps, max_tool_calls=args.max_tool_calls)
+        return run(args.goal, read_only=args.read_only, limits=limits)
+    if args.command == "tools":
+        return show_tools()
     return 2
 
 
