@@ -95,9 +95,19 @@ def tool_schemas(policy: ToolPolicy = DEFAULT_POLICY) -> list[dict[str, Any]]:
     return [spec.schema() for spec in REGISTRY.values() if spec.permission in policy.allowed]
 
 
+CONTROL_OPERATIONS = {
+    "update_plan": "writes the step plan to the agent state; handled by the agent, no data access",
+    "ask_user": "asks the human one question; handled by the agent, no data access",
+}
+
+
 def permission_table() -> list[dict[str, str]]:
     """Rows for documentation and the `tools` CLI command."""
-    return [
+    rows = [
+        {"tool": name, "permission": "control", "operations": ops, "implemented": "yes"}
+        for name, ops in CONTROL_OPERATIONS.items()
+    ]
+    return rows + [
         {"tool": name, "permission": level.value, "operations": OPERATIONS[name],
          "implemented": "yes" if name in TOOL_FUNCTIONS else "Week 15"}
         for name, level in PERMISSIONS.items()

@@ -441,3 +441,5 @@ def run_tool(
         return func(store, args, state) if tool in STATE_TOOLS else func(store, args)
     except ToolError as exc:
         return exc.to_dict()
+    except Exception as exc:  # a bug in a tool must not crash the agent run
+        return {"error": "tool_failed", "message": f"{tool} failed unexpectedly ({type(exc).__name__})"}

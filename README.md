@@ -2,7 +2,12 @@
 
 An autonomous job-search agent for the Kazakhstan job market: the user gives a goal ("Junior Data Analyst in Almaty"). The agent then searches vacancies, analyses the skill match and decides between a learning plan and a tailored resume, and it prepares an application only with the user's approval. Design: [reports/proposal.md](reports/proposal.md). Progress: `reports/week-NN.md`.
 
-**Status (Week 13):** five tools (three read, two draft) are registered with Claude through JSON schemas. The model chooses the tools, and the code validates every call and checks it against a permission table before it runs. A multi-step loop feeds the tool results back to the model until it answers or hits a limit. Next: explicit planning and replanning (Week 14), then approval and guardrails (Week 15).
+**Status (Week 14):**
+- The agent runs a full workflow: plan → act → observe → update state → continue, replan, ask or stop.
+- The model keeps an explicit step plan (`update_plan`) and revises it when results change the situation, for example after an empty search.
+- Deterministic workflow rules in code decide the order of steps (a plan before tools, `analyze_match` before a resume, no resume for a poor fit, at most 2 empty searches).
+- `ask_user` asks for missing information, and every run ends with an explicit stop reason.
+- Next (Week 15): approval for `save_application`, prompt-injection handling in code, output verification and a JSONL trace.
 
 ### Setup
 
@@ -20,11 +25,12 @@ copy .env.example .env          # macOS/Linux: cp .env.example .env — then set
 ```bash
 python -m career_agent run "I want a Junior Data Analyst job in Almaty. Prepare a resume for the best vacancy."
 python -m career_agent run --read-only "Compare vacancies 1 and 3"   # read tools only
+python -m career_agent run --no-input "..."                          # never wait: stop if the agent has a question
 python -m career_agent tools                                         # tools and permission levels
 python -m career_agent ask "What skills does a Junior Data Analyst need?"   # one request, no tools
 ```
 
-`run` prints the answer to stdout, and the tool log and a summary line (stop reason, steps, tool calls, drafts, tokens) to stderr. Limits: `--max-steps` (default 8) and `--max-tool-calls` (default 15).
+`run` prints the answer to stdout. On stderr it prints the tool log, the final plan and a summary line (stop reason, steps, tool calls, drafts, tokens). Limits are `--max-steps` (default 10) and `--max-tool-calls` (default 20). In a terminal, the agent's questions (`ask_user`) are asked interactively. With `--no-input` or piped input, the run stops with `needs_user_input` instead.
 
 ### Test
 
@@ -40,16 +46,52 @@ npm test        # instructor starter checks (Node 22+)
 | `src/career_agent/config.py` | Settings from environment / `.env`, with validation; the API key is never printed |
 | `src/career_agent/llm.py` | Claude adapter: `ClaudeClient.complete(messages, system, tools)` → `LLMResponse` (text, tool calls, usage); API failures become a classified `LLMError` (retryable or not) |
 | `src/career_agent/cli.py` | CLI entry point (`run`, `tools`, `ask`) |
-| `src/career_agent/agent.py` | `run_agent`: the multi-step tool-use loop with step and tool-call limits and a stop reason |
+| `src/career_agent/agent.py` | `run_agent`: the agent loop (plan → act → observe → continue / replan / ask / stop) with limits and an explicit stop reason |
+| `src/career_agent/workflow.py` | Control actions `update_plan` and `ask_user`, and the deterministic workflow rules applied before every data tool |
 | `src/career_agent/registry.py` | Tool descriptions and input schemas for Claude, generated from the validation models |
 | `src/career_agent/permissions.py` | Permission table and `check_permission` (read / draft / consequential, default deny) |
-| `src/career_agent/state.py` | `AgentState`: drafts, recorded approvals, tool execution log |
+| `src/career_agent/state.py` | `AgentState`: goal, plan and revisions, observations, match results, counters, questions, drafts, approvals, tool log |
 | `src/career_agent/data.py` | Loads and validates the mock dataset; skill aliases and "learnable in N days" relations |
 | `src/career_agent/tools.py` | Tools: `get_profile`, `search_vacancies`, `analyze_match`, `build_learning_plan`, `draft_resume`. `run_tool` is the only execution path: unknown tool → `validate_args` → `check_permission` → run; it returns a result or `{"error", "message"}` |
 | `data/` | Fictional profile, 30 vacancies and the skill graph ([data/README.md](data/README.md)) |
 | `tests/test_llm.py` | Adapter and config tests |
 | `tests/test_tools.py` | Dataset, argument validation and tool behaviour tests |
-| `tests/test_agent.py` | Draft tools, schemas, permissions and the agent loop with a scripted fake model |
+| `tests/test_agent.py` | Draft tools, schemas, permissions and the tool-use loop with a scripted fake model |
+| `tests/test_workflow.py` | Planning, replanning scenarios, workflow rules, `ask_user` and stopping conditions |
+| `tests/fakes.py` | The scripted fake model used by the agent tests |
+
+### Agent workflow
+
+```text
+goal → update_plan → tool call → [permission] → [workflow rules] → run_tool → observe (state)
+         ▲                                                                        │
+         └──────────── continue / replan (update_plan) / ask_user ◄───────────────┘
+                                         │
+                                       stop
+```
+
+Workflow rules are conditional decisions made in code, from `AgentState`, before a data tool runs:
+
+| Rule | Effect |
+|---|---|
+| No plan yet | `plan_required`: the model must call `update_plan` first |
+| Identical successful call already made | the earlier result is returned from the state, marked `duplicate`; no second draft is created |
+| Empty search | the result gets a `replan_hint`; after 2 empty searches, `search_limit` closes searching |
+| `draft_resume` without `analyze_match` for that vacancy | `precondition_failed` |
+| `draft_resume` for a `poor_fit` vacancy | `precondition_failed`: the agent should suggest learning or other vacancies |
+
+Stop reasons:
+
+| Stop reason | When |
+|---|---|
+| `completed` | the model gives a final answer |
+| `needs_user_input` | `ask_user` got no answer (non-interactive run) |
+| `repeated_failures` | 3 tool calls failed in a row |
+| `max_steps` / `max_tool_calls` | a limit was reached |
+| `truncated` | the answer was cut off at `max_tokens` |
+| `llm_error` | the model API failed after the SDK's retries |
+
+Other limits are at most 5 plan revisions and at most 2 questions per run.
 
 ### Tool permissions
 
@@ -57,6 +99,7 @@ The model can ask for any tool, but `run_tool` checks every call in code before 
 
 | Tool | Level | Operations |
 |---|---|---|
+| `update_plan`, `ask_user` | control | handled by the agent itself; they change only the plan or ask the human, with no data access |
 | `get_profile` | read | reads the profile; confirmed and unconfirmed skills are separated |
 | `search_vacancies` | read | reads the vacancy list |
 | `analyze_match` | read | reads one vacancy and the skill graph |

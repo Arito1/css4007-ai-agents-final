@@ -2,6 +2,7 @@
 
     python -m career_agent run "Find me a junior data analyst job in Almaty"   # agent with tools
     python -m career_agent run --read-only "..."                               # read tools only
+    python -m career_agent run --no-input "..."                                # never wait for answers
     python -m career_agent tools                                               # tools and permissions
     python -m career_agent ask "What skills does a data analyst need?"         # one plain request
 """
@@ -70,7 +71,31 @@ def _print_event(event: ToolEvent) -> None:
     print(f"[step {event.step}] {event.tool}({arguments}) -> {event.status}: {event.detail}", file=sys.stderr)
 
 
-def run(goal: str, client=None, *, read_only: bool = False, limits: AgentLimits = AgentLimits()) -> int:
+def _ask_in_terminal(question: str) -> str | None:
+    print(f"\nAgent asks: {question}", file=sys.stderr)
+    try:
+        return input("> ")
+    except EOFError:
+        return None
+
+
+def _print_plan(result) -> None:
+    state = result.state
+    if not state.plan:
+        return
+    print(f"\nplan (revisions: {state.plan_revisions}):", file=sys.stderr)
+    for step in state.plan:
+        print(f"  [{step.status}] {step.title}", file=sys.stderr)
+
+
+def run(
+    goal: str,
+    client=None,
+    *,
+    read_only: bool = False,
+    interactive: bool = False,
+    limits: AgentLimits = AgentLimits(),
+) -> int:
     goal = goal.strip()
     if not goal:
         print("Error: the goal is empty.", file=sys.stderr)
@@ -82,7 +107,8 @@ def run(goal: str, client=None, *, read_only: bool = False, limits: AgentLimits 
     policy = ToolPolicy.read_only() if read_only else DEFAULT_POLICY
     try:
         client = client or ClaudeClient(load_settings())
-        result = run_agent(goal, client, policy=policy, limits=limits, on_event=_print_event)
+        result = run_agent(goal, client, policy=policy, limits=limits, on_event=_print_event,
+                           ask=_ask_in_terminal if interactive else None)
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
@@ -94,6 +120,11 @@ def run(goal: str, client=None, *, read_only: bool = False, limits: AgentLimits 
         print(result.answer)
     if result.stop_reason == "llm_error":
         print(f"Model error: {result.error}", file=sys.stderr)
+    elif result.error:
+        print(f"Stopped: {result.error}", file=sys.stderr)
+    if result.stop_reason == "needs_user_input":
+        print("(the agent needs an answer: run again with more details in the goal)", file=sys.stderr)
+    _print_plan(result)
     drafts = list(result.state.learning_plans) + list(result.state.resumes)
     print(
         f"\n[stop={result.stop_reason} steps={result.steps} tool_calls={result.tool_calls} "
@@ -120,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--read-only", action="store_true", help="allow read tools only")
     run_parser.add_argument("--max-steps", type=int, default=AgentLimits.max_steps)
     run_parser.add_argument("--max-tool-calls", type=int, default=AgentLimits.max_tool_calls)
+    run_parser.add_argument("--no-input", action="store_true",
+                            help="never wait for the user; stop if the agent has a question")
     sub.add_parser("tools", help="list tools and their permission levels")
     args = parser.parse_args(argv)
 
@@ -130,7 +163,8 @@ def main(argv: list[str] | None = None) -> int:
             print("Error: --max-steps must be 1-20 and --max-tool-calls 1-40.", file=sys.stderr)
             return 2
         limits = AgentLimits(max_steps=args.max_steps, max_tool_calls=args.max_tool_calls)
-        return run(args.goal, read_only=args.read_only, limits=limits)
+        interactive = sys.stdin.isatty() and not args.no_input
+        return run(args.goal, read_only=args.read_only, interactive=interactive, limits=limits)
     if args.command == "tools":
         return show_tools()
     return 2

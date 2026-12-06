@@ -1,9 +1,9 @@
-"""Agent state shared by the tools and the orchestrator.
+"""Explicit agent state, shared by the tools, the workflow rules and the loop.
 
-Week 13 keeps only what the tools and the permission check need: the drafts the
-agent has produced (learning plans, resume drafts), the recorded human approvals
-and the tool execution log. Week 14 extends it with the goal, plan and
-observations of the full agent loop.
+Week 13: drafts, recorded approvals and the tool execution log.
+Week 14: the goal, the plan and its revisions, observations, match results,
+search and failure counters, questions to the user. The workflow rules in
+`workflow.py` read this state to make deterministic decisions.
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ class ToolEvent:
 
     step: int
     tool: str
-    arguments: dict[str, Any]  # validated arguments (raw ones if validation failed)
-    status: str  # ok | invalid_arguments | denied | not_found | unknown_tool | error
+    arguments: dict[str, Any]  # as requested by the model
+    status: str  # ok | invalid_arguments | permission_denied | precondition_failed | ...
     detail: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -33,7 +33,28 @@ class ToolEvent:
 
 
 @dataclass
+class PlanStep:
+    title: str
+    status: str = "pending"  # pending | in_progress | done | skipped
+
+    def to_dict(self) -> dict[str, str]:
+        return {"title": self.title, "status": self.status}
+
+
+@dataclass
 class AgentState:
+    goal: str = ""
+    plan: list[PlanStep] = field(default_factory=list)
+    plan_revisions: int = 0  # times the step list itself changed (replanning)
+    observations: list[str] = field(default_factory=list)
+    # vacancy_id -> {"score", "recommendation", "title"} from analyze_match
+    matches: dict[int, dict[str, Any]] = field(default_factory=dict)
+    empty_searches: int = 0
+    consecutive_failures: int = 0
+    questions: list[dict[str, str | None]] = field(default_factory=list)
+    # signature of a successful call -> its result, to answer duplicate calls
+    completed_calls: dict[str, dict[str, Any]] = field(default_factory=dict)
+
     learning_plans: dict[str, dict[str, Any]] = field(default_factory=dict)
     resumes: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Actions a human has explicitly approved, e.g. "save_application:12".
@@ -43,3 +64,16 @@ class AgentState:
 
     def next_id(self, prefix: str, existing: dict[str, Any]) -> str:
         return f"{prefix}-{len(existing) + 1}"
+
+    def summary(self) -> dict[str, Any]:
+        """Compact, JSON-serialisable view (for the CLI and, later, the trace)."""
+        return {
+            "goal": self.goal,
+            "plan": [s.to_dict() for s in self.plan],
+            "plan_revisions": self.plan_revisions,
+            "observations": self.observations,
+            "matches": self.matches,
+            "empty_searches": self.empty_searches,
+            "questions": self.questions,
+            "drafts": list(self.learning_plans) + list(self.resumes),
+        }

@@ -21,7 +21,7 @@ from career_agent.permissions import (
     check_permission,
 )
 from career_agent.registry import REGISTRY, permission_table, tool_schemas
-from career_agent.state import AgentState
+from career_agent.state import AgentState, PlanStep
 from career_agent.tools import ARG_MODELS, TOOL_FUNCTIONS, run_tool
 
 
@@ -63,6 +63,12 @@ class ScriptedLLM:
         if isinstance(item, Exception):
             raise item
         return item
+
+
+def planned() -> AgentState:
+    """A state that already has a plan, so the Week 13 loop tests focus on tool calls.
+    Planning itself is tested in test_workflow.py."""
+    return AgentState(plan=[PlanStep("Do the task", "in_progress")])
 
 
 def tool_results(request) -> list[dict]:
@@ -249,7 +255,7 @@ def test_multi_step_run_profile_search_match_resume(store):
         tool_turn(("draft_resume", {"vacancy_id": 1})),
         final_turn("Vacancy 1 fits best (score 100). I prepared resume-1."),
     )
-    result = run_agent("Find a junior data analyst job in Almaty and prepare a resume", llm, store)
+    result = run_agent("Find a junior data analyst job in Almaty and prepare a resume", llm, store, state=planned())
 
     assert result.stop_reason == "completed"
     assert result.answer.startswith("Vacancy 1 fits best")
@@ -261,7 +267,7 @@ def test_multi_step_run_profile_search_match_resume(store):
     assert result.input_tokens == 500
 
     # Tools are registered with the model and the real results go back to it.
-    assert {t["name"] for t in llm.requests[0]["tools"]} == set(TOOL_FUNCTIONS)
+    assert {t["name"] for t in llm.requests[0]["tools"]} == set(TOOL_FUNCTIONS) | {"update_plan", "ask_user"}
     match_results = tool_results(llm.requests[3])
     assert [r["tool_use_id"] for r in match_results] == ["toolu_0_analyze_match", "toolu_1_analyze_match"]
     assert json.loads(match_results[0]["content"])["score"] == 100
@@ -280,7 +286,7 @@ def test_invalid_arguments_are_returned_to_the_model_and_run_continues(store):
         tool_turn(("analyze_match", {"vacancy_id": 1})),
         final_turn("Done."),
     )
-    result = run_agent("Check vacancy 1", llm, store)
+    result = run_agent("Check vacancy 1", llm, store, state=planned())
     first = tool_results(llm.requests[1])[0]
     assert first["is_error"] is True and json.loads(first["content"])["error"] == "invalid_arguments"
     assert [e.status for e in result.state.log] == ["invalid_arguments", "ok"]
@@ -294,7 +300,7 @@ def test_model_cannot_run_a_denied_tool(store, monkeypatch):
         tool_turn(("draft_resume", {"vacancy_id": 1})),  # not offered in read-only mode, asked anyway
         final_turn("I can't create drafts in read-only mode."),
     )
-    result = run_agent("Write my resume", llm, store, policy=ToolPolicy.read_only())
+    result = run_agent("Write my resume", llm, store, state=planned(), policy=ToolPolicy.read_only())
     assert "draft_resume" not in {t["name"] for t in llm.requests[0]["tools"]}
     assert called == [] and result.state.resumes == {}
     assert result.state.log[0].status == "permission_denied"
@@ -309,13 +315,13 @@ def test_unknown_tool_requested_by_model(store):
 
 def test_step_limit_stops_the_run(store):
     llm = ScriptedLLM(*[tool_turn(("get_profile", {})) for _ in range(3)])
-    result = run_agent("loop forever", llm, store, limits=AgentLimits(max_steps=3))
+    result = run_agent("loop forever", llm, store, state=planned(), limits=AgentLimits(max_steps=3))
     assert result.stop_reason == "max_steps" and result.steps == 3 and len(llm.requests) == 3
 
 
 def test_tool_call_limit_stops_the_run(store):
     llm = ScriptedLLM(tool_turn(*[("analyze_match", {"vacancy_id": i}) for i in range(1, 6)]))
-    result = run_agent("analyze everything", llm, store, limits=AgentLimits(max_tool_calls=3))
+    result = run_agent("analyze everything", llm, store, state=planned(), limits=AgentLimits(max_tool_calls=3))
     assert result.stop_reason == "max_tool_calls" and result.tool_calls == 3
     assert len(result.state.log) == 3
 
@@ -332,9 +338,14 @@ def test_truncated_answer_is_reported(store):
 
 
 def test_cli_run_prints_answer_and_tool_log(capsys):
-    llm = ScriptedLLM(tool_turn(("get_profile", {})), final_turn("Your profile has 10 confirmed skills."))
+    llm = ScriptedLLM(
+        tool_turn(("update_plan", {"steps": [{"title": "Read the profile", "status": "in_progress"}]}),
+                  ("get_profile", {})),
+        final_turn("Your profile has 10 confirmed skills."),
+    )
     assert cli_run("What do I know?", client=llm) == 0
     out, err = capsys.readouterr()
     assert "10 confirmed skills" in out
     assert "[step 1] get_profile({}) -> ok" in err and "stop=completed" in err
+    assert "[in_progress] Read the profile" in err
     assert cli_run("   ", client=llm) == 2
