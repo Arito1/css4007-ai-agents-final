@@ -45,6 +45,15 @@ def test_plan_is_created_and_status_updates_are_not_replans():
     assert state.plan_revisions == 1  # the steps changed: a replan
 
 
+def test_plan_step_may_carry_a_short_reason():
+    # Week 16 evaluation finding: Haiku added 'reason' to single steps in 3 of 36 runs.
+    state = AgentState()
+    out = update_plan(state, {"steps": [{"title": "Search remote vacancies", "status": "in_progress",
+                                         "reason": "the Astana search was empty"}]})
+    assert out["plan"][0]["reason"] == "the Astana search was empty"
+    assert update_plan(state, {"steps": [{"title": "Search", "reason": "x" * 201}]})["error"] == "invalid_arguments"
+
+
 @pytest.mark.parametrize("args", [
     {"steps": []},
     {"steps": [{"title": "A step", "status": "in_progress"}, {"title": "B step", "status": "in_progress"}]},

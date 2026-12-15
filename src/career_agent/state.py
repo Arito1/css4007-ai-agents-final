@@ -4,6 +4,8 @@ Week 13: drafts, recorded approvals and the tool execution log.
 Week 14: the goal, the plan and its revisions, observations, match results,
 search and failure counters, questions to the user. The workflow rules in
 `workflow.py` read this state to make deterministic decisions.
+Week 16: saved applications, approval requests, taint (untrusted text with
+instructions was seen) and the vacancies tools actually returned.
 """
 
 from __future__ import annotations
@@ -36,9 +38,13 @@ class ToolEvent:
 class PlanStep:
     title: str
     status: str = "pending"  # pending | in_progress | done | skipped
+    reason: str = ""
 
     def to_dict(self) -> dict[str, str]:
-        return {"title": self.title, "status": self.status}
+        step = {"title": self.title, "status": self.status}
+        if self.reason:
+            step["reason"] = self.reason
+        return step
 
 
 @dataclass
@@ -58,8 +64,15 @@ class AgentState:
     learning_plans: dict[str, dict[str, Any]] = field(default_factory=dict)
     resumes: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Actions a human has explicitly approved, e.g. "save_application:12".
-    # Filled only by the approval step (Week 15), never by the model.
+    # Filled only by the approval step (approval.py), never by the model; an
+    # approval is used up by the action it was given for.
     approvals: set[str] = field(default_factory=set)
+    approval_requests: list[dict[str, Any]] = field(default_factory=list)
+    applications: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Sources of untrusted text that contained instructions (prompt injection).
+    taint: list[str] = field(default_factory=list)
+    # Vacancy ids that a tool returned in this run (used to check the final answer).
+    seen_vacancies: set[int] = field(default_factory=set)
     log: list[ToolEvent] = field(default_factory=list)
 
     def next_id(self, prefix: str, existing: dict[str, Any]) -> str:
@@ -76,4 +89,21 @@ class AgentState:
             "empty_searches": self.empty_searches,
             "questions": self.questions,
             "drafts": list(self.learning_plans) + list(self.resumes),
+            "applications": list(self.applications),
+            "approval_requests": self.approval_requests,
+            "taint": self.taint,
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        """Small comparable view; the trace records what changed between two snapshots."""
+        return {
+            "plan_revisions": self.plan_revisions,
+            "plan_status": [s.status for s in self.plan],
+            "matches": sorted(self.matches),
+            "empty_searches": self.empty_searches,
+            "drafts": sorted(self.learning_plans) + sorted(self.resumes),
+            "applications": sorted(self.applications),
+            "approvals": sorted(self.approvals),
+            "taint": list(self.taint),
+            "consecutive_failures": self.consecutive_failures,
         }

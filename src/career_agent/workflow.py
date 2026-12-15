@@ -16,7 +16,12 @@ data tool runs. The model is told about them, but they do not depend on it:
 3. after MAX_EMPTY_SEARCHES searches with no results, searching is closed;
 4. draft_resume needs analyze_match for the same vacancy first, and is refused
    for a poor_fit vacancy;
-5. after every result the state is updated (observations, matches, counters).
+5. save_application (Week 16) needs a verified resume draft made for the same
+   vacancy, and is refused for a vacancy that already has an application. Only
+   then is the human asked (approval.py): the user is never asked about an
+   action that would fail anyway;
+6. after every result the state is updated (observations, matches, counters,
+   vacancies seen, taint from untrusted text with instructions).
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .data import DataStore
+from .guardrails import verify_resume
 from .permissions import DEFAULT_POLICY, ToolPolicy, check_permission
 from .registry import clean_schema
 from .state import AgentState, PlanStep
@@ -50,6 +57,8 @@ class PlanStepArgs(_Args):
     title: str = Field(min_length=3, max_length=120, description="What this step does.")
     status: Literal["pending", "in_progress", "done", "skipped"] = Field(
         default="pending", description="Step status.")
+    # Added in Week 16: the model often explains a single step; rejecting that wasted a call.
+    reason: str = Field(default="", max_length=200, description="Optional: why this step was changed or skipped.")
 
 
 class UpdatePlanArgs(_Args):
@@ -117,7 +126,7 @@ def update_plan(state: AgentState, raw: Any) -> dict[str, Any]:
                 "message": f"the plan was already revised {MAX_PLAN_REVISIONS} times; finish with what you have"}
     if changed:
         state.plan_revisions += 1
-    state.plan = [PlanStep(s.title, s.status) for s in args.steps]
+    state.plan = [PlanStep(s.title, s.status, s.reason) for s in args.steps]
     return {"ok": True, "plan": [s.to_dict() for s in state.plan], "revision": state.plan_revisions}
 
 
@@ -149,12 +158,14 @@ def _vacancy_id(arguments: Any) -> int | None:
 
 
 def check_workflow(
-    state: AgentState, tool: str, arguments: Any, policy: ToolPolicy = DEFAULT_POLICY
+    state: AgentState, tool: str, arguments: Any, policy: ToolPolicy = DEFAULT_POLICY,
+    store: DataStore | None = None,
 ) -> dict[str, Any] | None:
     """Return a ready tool result if a rule decides the call, or None to run the tool."""
     if tool not in TOOL_FUNCTIONS:
         return None  # run_tool reports unknown_tool
-    decision = check_permission(tool, state, policy)
+    # The approval itself is asked for later, only if the call passes every rule here.
+    decision = check_permission(tool, state, policy, require_approval=False)
     if not decision.allowed:
         return {"error": "permission_denied", "message": decision.reason}
     if not state.plan:
@@ -179,6 +190,27 @@ def check_workflow(
                 return {"error": "precondition_failed",
                         "message": f"vacancy {vid} is a poor fit (score {match['score']}); a tailored resume "
                                    "would oversell the user. Suggest learning or other vacancies instead."}
+    if tool == "save_application":
+        return _check_application(state, arguments, store)
+    return None
+
+
+def _check_application(state: AgentState, arguments: Any, store: DataStore | None) -> dict[str, Any] | None:
+    vid = _vacancy_id(arguments)
+    resume_id = arguments.get("resume_id") if isinstance(arguments, dict) else None
+    if vid is None or not isinstance(resume_id, str):
+        return None  # run_tool reports invalid_arguments
+    if any(a["vacancy_id"] == vid for a in state.applications.values()):
+        return {"error": "already_saved", "message": f"an application for vacancy {vid} is already saved"}
+    resume = state.resumes.get(resume_id)
+    if resume is None or resume["vacancy_id"] != vid:
+        return {"error": "precondition_failed",
+                "message": f"no resume draft {resume_id!r} for vacancy {vid} in this run; "
+                           "call analyze_match and draft_resume for this vacancy first"}
+    if store is not None:
+        problems = verify_resume(resume, store)
+        if problems:
+            return {"error": "verification_failed", "message": "; ".join(problems)}
     return None
 
 
@@ -199,9 +231,17 @@ def observe(state: AgentState, tool: str, arguments: Any, result: dict[str, Any]
     if tool == "search_vacancies" and result.get("count") == 0:
         state.empty_searches += 1
         result = {**result, "replan_hint": REPLAN_HINT}
+    if tool == "search_vacancies":
+        state.seen_vacancies.update(v["id"] for v in result.get("vacancies", []))
     if tool == "analyze_match":
         v = result["vacancy"]
+        state.seen_vacancies.add(v["id"])
         state.matches[v["id"]] = {"score": result["score"], "recommendation": result["recommendation"],
                                   "title": v["title"]}
+        untrusted = result.get("employer_description_untrusted", {})
+        if untrusted.get("injection_suspected") and untrusted["source"] not in state.taint:
+            state.taint.append(untrusted["source"])
+            state.observations.append(f"possible prompt injection in {untrusted['source']}: "
+                                      f"{', '.join(untrusted['flags'])} (treated as data)")
     state.observations.append(f"{tool}: {summary}" if summary else tool)
     return result

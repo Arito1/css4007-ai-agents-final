@@ -192,7 +192,7 @@ def test_read_only_policy_offers_only_read_tools():
 def test_permission_table_lists_consequential_tool():
     rows = {r["tool"]: r for r in permission_table()}
     assert rows["save_application"]["permission"] == "consequential"
-    assert rows["save_application"]["implemented"] == "Week 15"
+    assert rows["save_application"]["implemented"] == "yes"  # added in Week 16
     assert rows["draft_resume"]["permission"] == "draft"
 
 
@@ -307,9 +307,9 @@ def test_model_cannot_run_a_denied_tool(store, monkeypatch):
 
 
 def test_unknown_tool_requested_by_model(store):
-    llm = ScriptedLLM(tool_turn(("save_application", {"vacancy_id": 1})), final_turn("Cannot save yet."))
-    result = run_agent("Apply to vacancy 1", llm, store)
-    assert result.state.log[0].status == "unknown_tool"  # not implemented until Week 15
+    llm = ScriptedLLM(tool_turn(("send_email", {"to": "hr@example.com"})), final_turn("I cannot send email."))
+    result = run_agent("Email my CV", llm, store)
+    assert result.state.log[0].status == "unknown_tool"  # there is no tool that sends anything
     assert result.stop_reason == "completed"
 
 
@@ -337,7 +337,8 @@ def test_truncated_answer_is_reported(store):
     assert run_agent("long answer", llm, store).stop_reason == "truncated"
 
 
-def test_cli_run_prints_answer_and_tool_log(capsys):
+def test_cli_run_prints_answer_and_tool_log(capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # the trace goes to traces/ under the current directory
     llm = ScriptedLLM(
         tool_turn(("update_plan", {"steps": [{"title": "Read the profile", "status": "in_progress"}]}),
                   ("get_profile", {})),
@@ -348,4 +349,5 @@ def test_cli_run_prints_answer_and_tool_log(capsys):
     assert "10 confirmed skills" in out
     assert "[step 1] get_profile({}) -> ok" in err and "stop=completed" in err
     assert "[in_progress] Read the profile" in err
+    assert "outcome=partial" in err and len(list((tmp_path / "traces").glob("run-*.jsonl"))) == 1
     assert cli_run("   ", client=llm) == 2

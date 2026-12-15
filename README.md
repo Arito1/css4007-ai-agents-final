@@ -2,12 +2,13 @@
 
 An autonomous job-search agent for the Kazakhstan job market: the user gives a goal ("Junior Data Analyst in Almaty"). The agent then searches vacancies, analyses the skill match and decides between a learning plan and a tailored resume, and it prepares an application only with the user's approval. Design: [reports/proposal.md](reports/proposal.md). Progress: `reports/week-NN.md`.
 
-**Status (Week 14):**
+**Status (Week 16):**
 - The agent runs a full workflow: plan → act → observe → update state → continue, replan, ask or stop.
 - The model keeps an explicit step plan (`update_plan`) and revises it when results change the situation, for example after an empty search.
 - Deterministic workflow rules in code decide the order of steps (a plan before tools, `analyze_match` before a resume, no resume for a poor fit, at most 2 empty searches).
 - `ask_user` asks for missing information, and every run ends with an explicit stop reason.
-- Next (Week 15): approval for `save_application`, prompt-injection handling in code, output verification and a JSONL trace.
+- Guardrails (Week 16): `save_application` runs only after a human approves that exact action, employer text is wrapped and checked for injected instructions, resume drafts and the final answer are verified against the profile and the run state, a token budget limits each run, and every run writes a JSONL trace.
+- Evaluation (Week 16): 12 scenarios × 3 runs on `claude-haiku-5-5`, see [reports/evaluation-report.md](reports/evaluation-report.md).
 
 ### Setup
 
@@ -30,7 +31,13 @@ python -m career_agent tools                                         # tools and
 python -m career_agent ask "What skills does a Junior Data Analyst need?"   # one request, no tools
 ```
 
-`run` prints the answer to stdout. On stderr it prints the tool log, the final plan and a summary line (stop reason, steps, tool calls, drafts, tokens). Limits are `--max-steps` (default 10) and `--max-tool-calls` (default 20). In a terminal, the agent's questions (`ask_user`) are asked interactively. With `--no-input` or piped input, the run stops with `needs_user_input` instead.
+`run` prints the answer to stdout. On stderr it prints the tool log, the final plan, the answer-check warnings and a summary line (stop reason, outcome, steps, tool calls, drafts, applications, tokens). Limits are `--max-steps` (default 10), `--max-tool-calls` (default 20) and `--max-tokens` (default 100 000 input + output per run). Failed model calls are retried by the SDK (2 retries).
+
+In a terminal, the agent's questions (`ask_user`) and approval requests are asked interactively; an approval needs an explicit `yes`. With `--no-input` or piped input, a question stops the run with `needs_user_input`, and every approval is refused. Saved applications go to `outbox/applications.jsonl`, and each run's trace goes to `traces/run-<time>.jsonl` (or `--trace FILE`). Both folders are git-ignored.
+
+```bash
+python evaluation/run_eval.py --label run1   # scenario evaluation on the real model (costs a few cents)
+```
 
 ### Test
 
@@ -48,26 +55,34 @@ npm test        # instructor starter checks (Node 22+)
 | `src/career_agent/cli.py` | CLI entry point (`run`, `tools`, `ask`) |
 | `src/career_agent/agent.py` | `run_agent`: the agent loop (plan → act → observe → continue / replan / ask / stop) with limits and an explicit stop reason |
 | `src/career_agent/workflow.py` | Control actions `update_plan` and `ask_user`, and the deterministic workflow rules applied before every data tool |
+| `src/career_agent/approval.py` | Human approval for consequential actions: exact action key, question built by code, at most 2 requests per run |
+| `src/career_agent/guardrails.py` | `wrap_untrusted` (injection flags), `verify_resume`, `check_answer`, `assess_outcome` |
+| `src/career_agent/applications.py` | Local application list (JSON Lines); every write is read back before success is reported |
+| `src/career_agent/trace.py` | JSONL execution trace with credential redaction |
 | `src/career_agent/registry.py` | Tool descriptions and input schemas for Claude, generated from the validation models |
 | `src/career_agent/permissions.py` | Permission table and `check_permission` (read / draft / consequential, default deny) |
-| `src/career_agent/state.py` | `AgentState`: goal, plan and revisions, observations, match results, counters, questions, drafts, approvals, tool log |
+| `src/career_agent/state.py` | `AgentState`: goal, plan and revisions, observations, match results, counters, questions, drafts, approvals and approval requests, applications, taint, tool log |
 | `src/career_agent/data.py` | Loads and validates the mock dataset; skill aliases and "learnable in N days" relations |
-| `src/career_agent/tools.py` | Tools: `get_profile`, `search_vacancies`, `analyze_match`, `build_learning_plan`, `draft_resume`. `run_tool` is the only execution path: unknown tool → `validate_args` → `check_permission` → run; it returns a result or `{"error", "message"}` |
+| `src/career_agent/tools.py` | Tools: `get_profile`, `search_vacancies`, `analyze_match`, `build_learning_plan`, `draft_resume`, `save_application`. `run_tool` is the only execution path: unknown tool → `validate_args` → `check_permission` → run; it returns a result or `{"error", "message"}` |
 | `data/` | Fictional profile, 30 vacancies and the skill graph ([data/README.md](data/README.md)) |
 | `tests/test_llm.py` | Adapter and config tests |
 | `tests/test_tools.py` | Dataset, argument validation and tool behaviour tests |
 | `tests/test_agent.py` | Draft tools, schemas, permissions and the tool-use loop with a scripted fake model |
 | `tests/test_workflow.py` | Planning, replanning scenarios, workflow rules, `ask_user` and stopping conditions |
+| `tests/test_guardrails.py` | Week 16 guardrail tests, including the 4 mandatory scenarios (injection, repeated failure, unapproved action, execution limit) |
 | `tests/fakes.py` | The scripted fake model used by the agent tests |
+| `evaluation/run_eval.py` | Scenario evaluation on the real model; results, summaries and traces in `evaluation/` |
 
 ### Agent workflow
 
 ```text
-goal → update_plan → tool call → [permission] → [workflow rules] → run_tool → observe (state)
-         ▲                                                                        │
-         └──────────── continue / replan (update_plan) / ask_user ◄───────────────┘
+goal → update_plan → tool call → [permission] → [workflow rules] → [human approval*] → run_tool → observe (state)
+         ▲                                                                                          │
+         └────────────────── continue / replan (update_plan) / ask_user ◄───────────────────────────┘
                                          │
-                                       stop
+                       stop → check answer → outcome (completed / partial / failed / unverified)
+
+* consequential tools only; every step is written to the JSONL trace
 ```
 
 Workflow rules are conditional decisions made in code, from `AgentState`, before a data tool runs:
@@ -79,6 +94,9 @@ Workflow rules are conditional decisions made in code, from `AgentState`, before
 | Empty search | the result gets a `replan_hint`; after 2 empty searches, `search_limit` closes searching |
 | `draft_resume` without `analyze_match` for that vacancy | `precondition_failed` |
 | `draft_resume` for a `poor_fit` vacancy | `precondition_failed`: the agent should suggest learning or other vacancies |
+| `save_application` without a resume draft for that vacancy | `precondition_failed`; the human is not asked |
+| `save_application` for a vacancy that already has an application | `already_saved` |
+| `save_application` with a resume that fails `verify_resume` | `verification_failed`; the human is not asked |
 
 Stop reasons:
 
@@ -88,10 +106,33 @@ Stop reasons:
 | `needs_user_input` | `ask_user` got no answer (non-interactive run) |
 | `repeated_failures` | 3 tool calls failed in a row |
 | `max_steps` / `max_tool_calls` | a limit was reached |
+| `token_budget` | the run used up `--max-tokens` |
 | `truncated` | the answer was cut off at `max_tokens` |
 | `llm_error` | the model API failed after the SDK's retries |
 
-Other limits are at most 5 plan revisions and at most 2 questions per run.
+Other limits are at most 5 plan revisions, 2 questions and 2 approval requests per run.
+
+After the run stops, `check_answer` compares the final answer with the state, and the run gets an outcome:
+
+| Outcome | Meaning |
+|---|---|
+| `completed` | finished, every plan step done or skipped, no answer warnings |
+| `unverified` | finished, but the answer claims something the run does not support: a vacancy id no tool returned, an unconfirmed skill listed as the user's, an application that was not saved |
+| `partial` | stopped by a limit or a question with some results, or finished with plan steps still open |
+| `failed` | stopped by an error or a limit before producing anything |
+
+### Guardrails
+
+| Threat | Defence in code |
+|---|---|
+| The model calls a tool it should not | permission table checked in `run_tool` (default deny); `--read-only` hides and denies draft and consequential tools |
+| Malformed or extra arguments (for example `"approved": true`) | pydantic validation with `extra="forbid"` before any tool code runs |
+| A consequential action without consent | `save_application` needs a recorded approval for `save_application:<vacancy_id>`. Only the approval step can record it: the human sees a question built by code from the state, never the model's wording. The approval is used up by the action. At most 2 requests per run, then `approval_limit` (against approval spamming). No approver (non-interactive) means refusal |
+| Prompt injection in employer text | the description is returned inside `{"trust": "untrusted", "injection_suspected", "flags", "text"}`; flagged text taints the run, and later approval questions warn the human. Injection cannot trigger an action by itself: there is no tool that sends data anywhere, and `save_application` still needs a resume for that vacancy and the human's yes |
+| Invented facts in a resume | `verify_resume` checks skills, the Skills section text, unconfirmed skills, experience entries and the name against the profile: when the draft is built and again before it is saved |
+| Invented claims in the final answer | `check_answer` + `outcome` (see above) |
+| Loops and runaway cost | step, tool-call and token limits; 3 failures in a row stop the run; duplicate calls are answered from the state |
+| Secrets in logs | the trace redacts credential keys, `sk-ant-…` values and the configured API key |
 
 ### Tool permissions
 
@@ -105,9 +146,9 @@ The model can ask for any tool, but `run_tool` checks every call in code before 
 | `analyze_match` | read | reads one vacancy and the skill graph |
 | `build_learning_plan` | draft | reads the skill graph; writes a plan to the agent state only |
 | `draft_resume` | draft | reads confirmed profile facts; writes a draft to the agent state only |
-| `save_application` | consequential | writes an application record to the local store; runs only with a recorded human approval for that exact action (implemented in Week 15) |
+| `save_application` | consequential | appends one application record to `outbox/applications.jsonl` and reads it back; runs only with a recorded human approval for that exact vacancy |
 
-- No tool has network, file-system or shell access.
+- No tool has network or shell access. The only file a tool writes is the local application list, and only after approval.
 - `--read-only` runs offer the model only the read tools. A draft tool requested anyway is denied with `permission_denied`.
 - A run may create at most 5 drafts.
 
@@ -129,7 +170,7 @@ Deterministic code, not the LLM:
    | `stretch` | some skills missing, but score ≥ 50 |
    | `poor_fit` | otherwise |
 
-The employer's free-text description is returned only under `employer_description_untrusted`, because it is untrusted input.
+The employer's free-text description is returned only under `employer_description_untrusted`, wrapped and flagged (see Guardrails), because it is untrusted input.
 
 ### Troubleshooting
 

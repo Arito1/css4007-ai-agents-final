@@ -56,6 +56,12 @@ DESCRIPTIONS: dict[str, str] = {
         "from confirmed profile facts only. Use it after analyze_match shows the vacancy is a "
         "reasonable fit. Saves the draft in the agent state and returns its resume_id and text."
     ),
+    "save_application": (
+        "Save an application to one vacancy, with a resume draft made for it in this run, to the "
+        "user's local application list. Use it only when the user asked to apply or save an "
+        "application. The system then asks the user to approve this exact action; you cannot "
+        "approve it yourself. If approval is denied, do not retry."
+    ),
 }
 
 REGISTRY: dict[str, ToolSpec] = {
@@ -109,6 +115,6 @@ def permission_table() -> list[dict[str, str]]:
     ]
     return rows + [
         {"tool": name, "permission": level.value, "operations": OPERATIONS[name],
-         "implemented": "yes" if name in TOOL_FUNCTIONS else "Week 15"}
+         "implemented": "yes" if name in TOOL_FUNCTIONS else "no"}
         for name, level in PERMISSIONS.items()
     ]

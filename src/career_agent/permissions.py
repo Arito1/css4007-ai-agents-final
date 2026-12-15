@@ -31,8 +31,7 @@ PERMISSIONS: dict[str, Permission] = {
     "analyze_match": Permission.READ,
     "build_learning_plan": Permission.DRAFT,
     "draft_resume": Permission.DRAFT,
-    # Implemented in Week 15 together with the approval step. Listed now so the
-    # policy is complete: without a recorded approval it can never run.
+    # Without a recorded human approval for that exact vacancy it can never run.
     "save_application": Permission.CONSEQUENTIAL,
 }
 
@@ -44,7 +43,8 @@ OPERATIONS: dict[str, str] = {
     "analyze_match": "reads one vacancy and the skill graph",
     "build_learning_plan": "reads the skill graph; writes a plan to the agent state only",
     "draft_resume": "reads confirmed profile facts; writes a draft to the agent state only",
-    "save_application": "writes an application record to the local store (needs approval)",
+    "save_application": "appends one application record to the local list (outbox/applications.jsonl); "
+                        "needs human approval for that exact vacancy",
 }
 
 
@@ -75,8 +75,13 @@ def check_permission(
     state: AgentState,
     policy: ToolPolicy = DEFAULT_POLICY,
     action_key: str | None = None,
+    *,
+    require_approval: bool = True,
 ) -> Decision:
-    """Decide whether `tool` may run now. Pure function of the table, policy and state."""
+    """Decide whether `tool` may run now. Pure function of the table, policy and state.
+
+    `require_approval=False` checks everything except the approval; the workflow
+    rules use it to decide whether it is worth asking the human at all."""
     level = PERMISSIONS.get(tool)
     if level is None:
         return Decision(False, f"{tool!r} has no permission entry (default deny)")
@@ -86,7 +91,7 @@ def check_permission(
         drafts = len(state.learning_plans) + len(state.resumes)
         if drafts >= policy.max_drafts:
             return Decision(False, f"draft limit reached ({policy.max_drafts} per run)", level)
-    if level is Permission.CONSEQUENTIAL:
+    if level is Permission.CONSEQUENTIAL and require_approval:
         key = action_key or tool
         if key not in state.approvals:
             return Decision(False, f"{key!r} needs explicit human approval, none recorded", level)

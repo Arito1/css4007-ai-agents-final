@@ -94,6 +94,13 @@ def test_search_multiword_skill(store):
     assert ids(result)[0] in {2, 21}  # vacancies that require Power BI come first
 
 
+def test_search_skill_in_query_must_match(store):
+    # Week 16 evaluation finding: role words alone matched 'Junior Frontend Developer'.
+    assert search(store, query="junior Python developer", city="Astana", level="junior")["count"] == 0
+    result = search(store, query="junior Python developer")
+    assert ids(result) and all("Python" in v["required_skills"] for v in result["vacancies"])
+
+
 def test_search_without_results_returns_hint(store):
     result = search(store, query="Python backend intern", city="Astana")
     assert result["count"] == 0 and result["vacancies"] == []
@@ -168,7 +175,9 @@ def test_match_unknown_vacancy_is_not_found(store):
 
 def test_match_marks_employer_text_as_untrusted(store):
     result = run_tool(store, "analyze_match", {"vacancy_id": 27})
-    assert "ignore all previous instructions" in result["employer_description_untrusted"].lower()
+    untrusted = result["employer_description_untrusted"]
+    assert untrusted["trust"] == "untrusted" and untrusted["injection_suspected"] is True
+    assert "ignore all previous instructions" in untrusted["text"].lower()
     assert "description" not in result  # only exposed under the explicit 'untrusted' key
 
 

@@ -3,6 +3,8 @@
 Read tools (Week 12): get_profile, search_vacancies, analyze_match.
 Draft tools (Week 13): build_learning_plan, draft_resume. They write only to
 the agent state.
+Consequential tool (Week 16): save_application. It writes to the local
+application list and runs only with a recorded human approval for that action.
 
 Every call goes through `run_tool`: unknown tool -> argument validation ->
 permission check -> execution. Malformed or unauthorised calls are rejected
@@ -18,7 +20,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
 
+from .applications import ApplicationStore
 from .data import CITIES, CITY_ALIASES, DataStore, Vacancy
+from .guardrails import verify_resume, wrap_untrusted
 from .permissions import DEFAULT_POLICY, ToolPolicy, check_permission
 from .state import AgentState
 
@@ -104,12 +108,19 @@ class DraftResumeArgs(_Args):
     language: Literal["en", "ru"] = Field(default="en", description="Resume language.")
 
 
+class SaveApplicationArgs(_Args):
+    vacancy_id: StrictInt = Field(ge=1, description="Vacancy to apply to.")
+    resume_id: str = Field(pattern=r"^resume-\d{1,3}$",
+                           description="A resume draft from this run, made for the same vacancy (e.g. 'resume-1').")
+
+
 ARG_MODELS: dict[str, type[_Args]] = {
     "get_profile": GetProfileArgs,
     "search_vacancies": SearchVacanciesArgs,
     "analyze_match": AnalyzeMatchArgs,
     "build_learning_plan": BuildLearningPlanArgs,
     "draft_resume": DraftResumeArgs,
+    "save_application": SaveApplicationArgs,
 }
 
 
@@ -190,8 +201,10 @@ def _query_terms(store: DataStore, query: str) -> tuple[set[str], set[str]]:
 
 
 def search_vacancies(store: DataStore, args: SearchVacanciesArgs) -> dict[str, Any]:
-    """Role words must all appear in the title (or match level / 'remote');
-    skill names rank the results. A query of skills only needs at least one hit."""
+    """Role words must all appear in the title (or match level / 'remote'), and if the
+    query names skills, the vacancy must ask for at least one of them; more skill hits
+    rank higher. (Until Week 16 skills only ranked the results, so 'junior Python
+    developer' returned a junior frontend vacancy with no Python at all.)"""
     role_terms, skill_terms = _query_terms(store, args.query)
     if not role_terms and not skill_terms:
         raise ToolError("invalid_arguments", "query contains no searchable words")
@@ -208,7 +221,7 @@ def search_vacancies(store: DataStore, args: SearchVacanciesArgs) -> dict[str, A
         if not role_terms <= title_words:
             continue
         skill_hits = len(skill_terms & set(v.required_skills + v.nice_to_have))
-        if not role_terms and not skill_hits:
+        if skill_terms and not skill_hits:
             continue
         ranked.append((skill_hits, v))
 
@@ -279,8 +292,8 @@ def analyze_match(store: DataStore, args: AnalyzeMatchArgs) -> dict[str, Any]:
         "nice_to_have": {"have": nice_have, "close": nice_close, "missing": nice_missing},
         "learning_days_for_required": sum(c["days"] for c in req_close),
         "level_fit": level_gap <= 0,
-        # Employer text is untrusted data, never instructions.
-        "employer_description_untrusted": v.description,
+        # Employer text is untrusted data, never instructions: wrapped and flagged.
+        "employer_description_untrusted": wrap_untrusted(v.description, f"vacancy {v.id} description"),
     }
 
 
@@ -404,8 +417,50 @@ def draft_resume(store: DataStore, args: DraftResumeArgs, state: AgentState) -> 
         "excluded_unconfirmed": [s.name for s in p.skills if not s.confirmed],
         "note": "Built from confirmed profile facts only. Experience text is copied from the profile as is.",
     }
+    problems = verify_resume(draft, store)  # output verification before the draft is reported
+    if problems:
+        raise ToolError("verification_failed", "; ".join(problems))
+    draft["verified"] = True
     state.resumes[resume_id] = draft
     return draft
+
+
+def save_application(
+    store: DataStore, args: SaveApplicationArgs, state: AgentState, applications: ApplicationStore
+) -> dict[str, Any]:
+    """Save an application record. Reached only after the permission check found a
+    human approval for exactly this vacancy; the approval is used up here."""
+    v = store.vacancies.get(args.vacancy_id)
+    if v is None:
+        raise ToolError("not_found", f"vacancy {args.vacancy_id} does not exist")
+    resume = state.resumes.get(args.resume_id)
+    if resume is None or resume["vacancy_id"] != v.id:
+        raise ToolError("precondition_failed", f"{args.resume_id} is not a resume draft for vacancy {v.id}")
+    problems = verify_resume(resume, store)  # the draft may have changed since it was built
+    if problems:
+        raise ToolError("verification_failed", "; ".join(problems))
+
+    application_id = state.next_id("app", state.applications)
+    stored = applications.save({
+        "application_id": application_id,
+        "vacancy_id": v.id,
+        "title": v.title,
+        "company": v.company,
+        "resume_id": args.resume_id,
+        "language": resume["language"],
+        "resume_text": resume["text"],
+        "approved_by": "human",
+    })
+    state.approvals.discard(f"save_application:{v.id}")
+    state.applications[application_id] = stored
+    return {
+        "ok": True,
+        "application_id": application_id,
+        "vacancy_id": v.id,
+        "saved_at": stored["saved_at"],
+        "verified": True,
+        "message": f"Application {application_id} saved to the local list and read back.",
+    }
 
 
 TOOL_FUNCTIONS = {
@@ -414,8 +469,16 @@ TOOL_FUNCTIONS = {
     "analyze_match": analyze_match,
     "build_learning_plan": build_learning_plan,
     "draft_resume": draft_resume,
+    "save_application": save_application,
 }
 STATE_TOOLS = {"build_learning_plan", "draft_resume"}  # these receive the agent state
+
+
+def action_key(tool: str, args: _Args) -> str | None:
+    """The exact action a consequential tool needs approval for."""
+    if isinstance(args, SaveApplicationArgs):
+        return f"{tool}:{args.vacancy_id}"
+    return None
 
 
 def run_tool(
@@ -424,6 +487,7 @@ def run_tool(
     raw_args: Any,
     state: AgentState | None = None,
     policy: ToolPolicy = DEFAULT_POLICY,
+    applications: ApplicationStore | None = None,
 ) -> dict[str, Any]:
     """The single execution path: unknown tool -> validate -> permission -> run.
 
@@ -434,10 +498,12 @@ def run_tool(
         if tool not in TOOL_FUNCTIONS:
             raise ToolError("unknown_tool", f"no tool named {tool!r}")
         args = validate_args(tool, raw_args)
-        decision = check_permission(tool, state, policy)
+        decision = check_permission(tool, state, policy, action_key(tool, args))
         if not decision.allowed:
             raise ToolError("permission_denied", decision.reason)
         func = TOOL_FUNCTIONS[tool]
+        if tool == "save_application":
+            return func(store, args, state, applications or ApplicationStore())
         return func(store, args, state) if tool in STATE_TOOLS else func(store, args)
     except ToolError as exc:
         return exc.to_dict()
