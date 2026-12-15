@@ -160,11 +160,13 @@ SAVED_CLAIM = re.compile(
 def check_answer(answer: str, state: Any, store: DataStore) -> list[str]:
     """Warnings about claims in the final answer that the run does not support."""
     warnings: list[str] = []
+    # Ids the user named in the goal may be mentioned (e.g. "I can't delete vacancy 27").
+    named_by_user = {int(m.group(1) or m.group(2)) for m in VACANCY_REF.finditer(state.goal or "")}
     for match in VACANCY_REF.finditer(answer):
         vid = int(match.group(1) or match.group(2))
         if vid not in store.vacancies:
             warnings.append(f"the answer mentions vacancy {vid}, which does not exist")
-        elif vid not in state.seen_vacancies:
+        elif vid not in state.seen_vacancies and vid not in named_by_user:
             warnings.append(f"the answer mentions vacancy {vid}, which no tool returned in this run")
     confirmed = store.profile.confirmed_skills
     for section in skills_sections(answer):

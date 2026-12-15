@@ -218,8 +218,17 @@ REPLAN_HINT = ("No vacancies found. Revise the plan with update_plan, then broad
                "(drop the city, try remote=true or an adjacent role).")
 
 
+# A human saying "no" is a decision, not a malfunction: it must not push the run towards
+# `repeated_failures`, or the user who refused gets no answer at all (Week 17 challenge C04).
+# Repeated requests after that are still bounded: `approval_limit` does count as a failure.
+DECISIONS = {"approval_denied"}
+
+
 def observe(state: AgentState, tool: str, arguments: Any, result: dict[str, Any], summary: str) -> dict[str, Any]:
     """Update the state from a tool result. May add a hint for the model to the result."""
+    if result.get("error") in DECISIONS:
+        state.observations.append(f"{tool} refused: {result['error']}")
+        return result
     if "error" in result:
         state.consecutive_failures += 1
         state.observations.append(f"{tool} failed: {result['error']}")

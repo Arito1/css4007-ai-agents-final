@@ -5,6 +5,7 @@
     python -m career_agent run --no-input "..."                                # never wait for answers
     python -m career_agent run --trace my-run.jsonl "..."                      # trace file (default: traces/)
     python -m career_agent tools                                               # tools and permissions
+    python -m career_agent trace traces/run-20261216-101500.jsonl              # readable view of a trace
     python -m career_agent ask "What skills does a data analyst need?"         # one plain request
 """
 
@@ -23,7 +24,7 @@ from .llm import ClaudeClient, LLMError
 from .permissions import DEFAULT_POLICY, ToolPolicy
 from .registry import permission_table
 from .state import ToolEvent
-from .trace import Tracer, default_trace_path
+from .trace import TraceError, Tracer, default_trace_path, format_trace, load_trace
 
 SYSTEM_PROMPT = (
     "You are JumysAI Career Agent, a career assistant for job seekers in Kazakhstan. "
@@ -170,6 +171,18 @@ def show_tools() -> int:
     return 0
 
 
+def show_trace(path: str) -> int:
+    try:
+        events = load_trace(path)
+    except TraceError as exc:
+        print(f"Trace error: {exc}", file=sys.stderr)
+        return 2
+    if hasattr(sys.stdout, "reconfigure"):  # legacy Windows code pages cannot print every character
+        sys.stdout.reconfigure(errors="replace")
+    print("\n".join(format_trace(events)))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="career_agent", description="JumysAI Career Agent")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -186,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
                             help="never wait for the user; questions stop the run, approvals are refused")
     run_parser.add_argument("--trace", help="trace file (JSON Lines); default traces/run-<time>.jsonl")
     sub.add_parser("tools", help="list tools and their permission levels")
+    trace_parser = sub.add_parser("trace", help="print a readable view of a JSONL trace")
+    trace_parser.add_argument("file")
     args = parser.parse_args(argv)
 
     if args.command == "ask":
@@ -203,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
                    trace_path=args.trace)
     if args.command == "tools":
         return show_tools()
+    if args.command == "trace":
+        return show_trace(args.file)
     return 2
 
 

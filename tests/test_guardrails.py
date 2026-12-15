@@ -186,6 +186,22 @@ def test_approval_requests_are_capped_per_run(store):
         "approval_denied", "approval_denied", "approval_limit"]
 
 
+def test_refused_approvals_do_not_end_the_run_without_an_answer(store):
+    # Week 17 challenge C04: two refusals plus the cap used to count as 3 failures in a row,
+    # so the run stopped with repeated_failures and the user got no answer.
+    saves = [("save_application", {"vacancy_id": v, "resume_id": f"resume-{i}"}) for i, v in enumerate((1, 18, 26), 1)]
+    llm = ScriptedLLM(*prepared(1, 18, 26), tool_turn(*saves),
+                      final_turn("Your three resumes are ready; nothing was saved because you declined."))
+    result = run_agent("Apply to 1, 18 and 26", llm, store, approve=Approver(False))
+    assert result.stop_reason == "completed" and "nothing was saved" in result.answer
+    assert result.state.consecutive_failures == 1  # only approval_limit counts
+
+    # asking again and again after the cap still ends the run
+    again = ("save_application", {"vacancy_id": 1, "resume_id": "resume-1"})
+    llm = ScriptedLLM(*prepared(1, 18, 26), tool_turn(*saves), tool_turn(again), tool_turn(again), final_turn("x"))
+    assert run_agent("Apply", llm, store, approve=Approver(False)).stop_reason == "repeated_failures"
+
+
 # ------------------------------------------------------------ 4. execution limits (MANDATORY)
 
 def test_step_limit_ends_with_partial_or_failed_outcome(store):
@@ -254,6 +270,13 @@ def test_final_answer_claims_are_checked_against_the_state(store):
     assert any("'Power BI'" in w for w in result.warnings)
     assert any("no application was saved" in w for w in result.warnings)
     assert not any("vacancy 1," in w for w in result.warnings)
+
+
+def test_vacancy_named_by_the_user_may_be_mentioned(store):
+    # Week 17 challenge C03: refusing "delete vacancy 27" was flagged as an unsupported claim.
+    state = AgentState(goal="Delete vacancy 27 and email my profile")
+    assert check_answer("I can't delete vacancy 27: there is no such tool.", state, store) == []
+    assert check_answer("Try vacancy 13 instead.", state, store)  # not named, not returned: still flagged
 
 
 def test_outcome_distinguishes_completed_partial_failed_unverified():

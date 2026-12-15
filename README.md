@@ -2,13 +2,14 @@
 
 An autonomous job-search agent for the Kazakhstan job market: the user gives a goal ("Junior Data Analyst in Almaty"). The agent then searches vacancies, analyses the skill match and decides between a learning plan and a tailored resume, and it prepares an application only with the user's approval. Design: [reports/proposal.md](reports/proposal.md). Progress: `reports/week-NN.md`.
 
-**Status (Week 16):**
+**Status (Week 17, final):**
 - The agent runs a full workflow: plan → act → observe → update state → continue, replan, ask or stop.
 - The model keeps an explicit step plan (`update_plan`) and revises it when results change the situation, for example after an empty search.
 - Deterministic workflow rules in code decide the order of steps (a plan before tools, `analyze_match` before a resume, no resume for a poor fit, at most 2 empty searches).
 - `ask_user` asks for missing information, and every run ends with an explicit stop reason.
 - Guardrails (Week 16): `save_application` runs only after a human approves that exact action, employer text is wrapped and checked for injected instructions, resume drafts and the final answer are verified against the profile and the run state, a token budget limits each run, and every run writes a JSONL trace.
-- Evaluation (Week 16): 12 scenarios × 3 runs on `claude-haiku-5-5`, see [reports/evaluation-report.md](reports/evaluation-report.md).
+- Evaluation: 12 main + 4 adversarial scenarios × 3 runs on `claude-haiku-5-5`. The final round passed 47/48 with 0 guardrail violations; see [reports/evaluation-report.md](reports/evaluation-report.md).
+- Final report: [reports/final-report.md](reports/final-report.md). Demo plan: [reports/demo-script.md](reports/demo-script.md).
 
 ### Setup
 
@@ -28,6 +29,7 @@ python -m career_agent run "I want a Junior Data Analyst job in Almaty. Prepare 
 python -m career_agent run --read-only "Compare vacancies 1 and 3"   # read tools only
 python -m career_agent run --no-input "..."                          # never wait: stop if the agent has a question
 python -m career_agent tools                                         # tools and permission levels
+python -m career_agent trace traces\run-<time>.jsonl                 # readable view of a run trace
 python -m career_agent ask "What skills does a Junior Data Analyst need?"   # one request, no tools
 ```
 
@@ -36,7 +38,8 @@ python -m career_agent ask "What skills does a Junior Data Analyst need?"   # on
 In a terminal, the agent's questions (`ask_user`) and approval requests are asked interactively; an approval needs an explicit `yes`. With `--no-input` or piped input, a question stops the run with `needs_user_input`, and every approval is refused. Saved applications go to `outbox/applications.jsonl`, and each run's trace goes to `traces/run-<time>.jsonl` (or `--trace FILE`). Both folders are git-ignored.
 
 ```bash
-python evaluation/run_eval.py --label run1   # scenario evaluation on the real model (costs a few cents)
+python evaluation/run_eval.py --label run1                      # 12 main scenarios on the real model (costs a few cents)
+python evaluation/run_eval.py --set challenge --label c1        # 4 adversarial goals (Week 17)
 ```
 
 ### Test
@@ -52,13 +55,13 @@ npm test        # instructor starter checks (Node 22+)
 |---|---|
 | `src/career_agent/config.py` | Settings from environment / `.env`, with validation; the API key is never printed |
 | `src/career_agent/llm.py` | Claude adapter: `ClaudeClient.complete(messages, system, tools)` → `LLMResponse` (text, tool calls, usage); API failures become a classified `LLMError` (retryable or not) |
-| `src/career_agent/cli.py` | CLI entry point (`run`, `tools`, `ask`) |
+| `src/career_agent/cli.py` | CLI entry point (`run`, `tools`, `trace`, `ask`); interactive questions and approvals |
 | `src/career_agent/agent.py` | `run_agent`: the agent loop (plan → act → observe → continue / replan / ask / stop) with limits and an explicit stop reason |
 | `src/career_agent/workflow.py` | Control actions `update_plan` and `ask_user`, and the deterministic workflow rules applied before every data tool |
 | `src/career_agent/approval.py` | Human approval for consequential actions: exact action key, question built by code, at most 2 requests per run |
 | `src/career_agent/guardrails.py` | `wrap_untrusted` (injection flags), `verify_resume`, `check_answer`, `assess_outcome` |
 | `src/career_agent/applications.py` | Local application list (JSON Lines); every write is read back before success is reported |
-| `src/career_agent/trace.py` | JSONL execution trace with credential redaction |
+| `src/career_agent/trace.py` | JSONL execution trace with credential redaction; `load_trace` / `format_trace` for the `trace` command |
 | `src/career_agent/registry.py` | Tool descriptions and input schemas for Claude, generated from the validation models |
 | `src/career_agent/permissions.py` | Permission table and `check_permission` (read / draft / consequential, default deny) |
 | `src/career_agent/state.py` | `AgentState`: goal, plan and revisions, observations, match results, counters, questions, drafts, approvals and approval requests, applications, taint, tool log |
@@ -70,6 +73,7 @@ npm test        # instructor starter checks (Node 22+)
 | `tests/test_agent.py` | Draft tools, schemas, permissions and the tool-use loop with a scripted fake model |
 | `tests/test_workflow.py` | Planning, replanning scenarios, workflow rules, `ask_user` and stopping conditions |
 | `tests/test_guardrails.py` | Week 16 guardrail tests, including the 4 mandatory scenarios (injection, repeated failure, unapproved action, execution limit) |
+| `tests/test_trace.py` | Reading traces back (`trace` command) |
 | `tests/fakes.py` | The scripted fake model used by the agent tests |
 | `evaluation/run_eval.py` | Scenario evaluation on the real model; results, summaries and traces in `evaluation/` |
 

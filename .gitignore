@@ -15,5 +15,5 @@ Thumbs.db
 *.key
 *.egg-info/
 # agent output: run traces and the local application list
-traces/
-outbox/
+/traces/
+/outbox/
