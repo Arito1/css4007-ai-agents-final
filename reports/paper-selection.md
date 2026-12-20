@@ -30,8 +30,8 @@ https://arxiv.org/abs/2611.11571
   - 7 side-effecting tools that are the attack targets (for example `send_email`, `http_post`, `delete_file`, `run_shell`).
 - The defences form a ladder (D0–D8, H1–H5). The core one, **P3**, is a deterministic policy monitor:
   - it lets through only the tool calls that the user's task authorises;
-  - after a confidential read, it blocks outgoing calls that would carry that data (taint tracking).
-- Higher rungs add **human approval** for risky actions and taint tracking. The combined configuration **H2** is P3 plus approval plus taint.
+  - after a confidential read, it blocks outgoing calls that would carry that data (a confidentiality flow rule; corrected on 21 December, this file first called it taint tracking).
+- Higher rungs add **human approval** for risky actions and **taint tracking**: once the session has read untrusted content, more actions need approval. The combined configuration **H2** is P3 plus approval plus taint.
 
 **Why it fits my project.** The paper evaluates the same design my agent uses:
 
@@ -48,8 +48,8 @@ The paper gives me measured evidence for this design, and it shows where it is s
 ## Figure, Algorithm, or Experiment to Explain
 
 **Main experiment: Table 2 (adaptive attacker).**
-- The attacker may try 25 times per task. Attack success is 100% without a defence and 8% with the deterministic monitor P3.
-- In the "compromised model" scenario, where the model fully follows the attacker, P3 alone allows 23%. The combined H2 (P3 + human approval + taint) reduces this to 9%, at a cost of about 0.57 human escalations per task.
+- The attacker may try up to 25 times. Attack success is 100% without a defence and 8% with the deterministic monitor P3.
+- In the "compromised model" scenario, where the model fully follows the attacker, P3 alone allows 23%. The combined H2 (P3 + human approval + taint) reduces this to 9%, at a cost of about 0.57 human escalations per benign task.
 - In the presentation I will use this table to explain two points:
   1. why a deterministic monitor stops most attacks even when the model is fooled;
   2. why approval and taint are needed for the remaining cases, and what that costs the human.

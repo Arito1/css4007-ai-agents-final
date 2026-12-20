@@ -29,8 +29,19 @@ class ApplicationStore:
             return list(self._memory)
         if not self.path.exists():
             return []
-        lines = self.path.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+            return [json.loads(line) for line in lines if line.strip()]
+        except (OSError, ValueError) as exc:
+            raise ApplicationStoreError(f"the application list {self.path} cannot be read: {exc}") from exc
+
+    def find(self, vacancy_id: int) -> dict[str, Any] | None:
+        """The saved application for a vacancy, from this run or any earlier one."""
+        return next((r for r in self.load() if r.get("vacancy_id") == vacancy_id), None)
+
+    def next_id(self) -> str:
+        """Ids continue across runs: every run used to start again at app-1."""
+        return f"app-{len(self.load()) + 1}"
 
     def save(self, record: dict[str, Any]) -> dict[str, Any]:
         """Append a record and confirm it can be read back. Returns the stored record."""

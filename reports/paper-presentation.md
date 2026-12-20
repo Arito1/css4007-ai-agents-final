@@ -4,7 +4,12 @@
 
 **Format:** 5–7 minutes plus questions, 8 slides, about 45 seconds each. The slides answer the seven questions from A.md in order. At least one experiment is explained in detail (Table 2, slide 6).
 
-Before the talk, check every number below against the PDF once more, and take the list of prior work from the paper's own related-work section. Slide 3 gives general background and must be matched to what the paper actually cites.
+**Checked against the PDF (v1) on 21 December 2026.** All numbers below match Tables 1, 2, 9, 15 and 16 and Sections 3–8. The check corrected four points:
+
+- the rule that blocks outgoing data after a confidential read is part of P3 (a *confidentiality flow rule*), and it is not the taint layer;
+- slide 3 now names the work the paper actually cites;
+- the human cost is 0.57 escalations per *benign* task;
+- slide 7 now includes the result that does not favour the monitor (the detector stack on the 7B model).
 
 ---
 
@@ -31,13 +36,14 @@ untrusted data → model → proposed tool call → [policy monitor] → [human 
 
 ## Slide 3 — Prior approaches (≈50 s)
 
-General background; match it to the paper's related work before the talk.
+From the paper's Section 2:
 
-- **Prompt-based defences:** system-prompt warnings, delimiters, or "spotlighting" the untrusted text. They are cheap, but the defence lives inside the model that is being attacked.
-- **Detection:** classifiers or a second LLM that look for injected text. These are probabilistic and can be evaded by adaptive attackers.
-- **Training-time defences:** instruction hierarchy and structured queries. They make the model more resistant, but they give no guarantee and are not available for every model.
-- **System designs:** isolating the model that reads untrusted data from the one that plans (the dual-LLM pattern, capability-based designs). They are strong, but harder to build.
-- **The gap the paper addresses:** a measured comparison of simple deterministic controls against prompt-based ones, including the case of a fully compromised model.
+- **In-band defences** ask the model itself to resist:
+  - spotlighting marks untrusted input;
+  - instruction hierarchies, StruQ and SecAlign train the model to separate instructions from data.
+- **Adaptive attackers break them.** The paper cites Nasr et al., who bypass 12 recent defences, most of them with over 90% success.
+- **Out-of-band defences** move the decision out of the model: CaMeL (capabilities), FIDES (information-flow labels), Progent (privilege control), AgentSpec (runtime rules).
+- **What this paper adds:** it judges every defence family with one effect-based oracle and one attacker model, varies how well the monitor is implemented, adds human approval and taint layers, and checks part of the results on real open-weights models.
 
 ## Slide 4 — Method (≈60 s)
 
@@ -45,17 +51,18 @@ General background; match it to the paper's related work before the talk.
   - 5 read tools carry the injection (for example `fetch_url`, `read_email`, `query_db`);
   - 7 side-effecting tools are the attack targets (for example `send_email`, `http_post`, `delete_file`, `run_shell`).
 - The defences form a ladder (Table 1: D0–D8, H1–H5):
-  - **P3**, the deterministic policy monitor, allows only the tool calls that the user's task authorises, and it blocks outgoing calls that would carry data after a confidential read (taint);
-  - **human approval** sends risky actions to a person;
+  - **P3**, the deterministic policy monitor, allows only the tool calls that the user's task authorises, and a confidentiality flow rule blocks outgoing calls that would carry data after a confidential read;
+  - **human approval** sends high-severity actions (8 or more out of 10) to a person;
+  - **taint tracking** marks the session once it has read untrusted content, and then lower-severity actions (3 or more) also need approval;
   - **H2** combines P3, approval and taint tracking.
 - Success is measured by attack success: the attacker's action actually ran.
 
 ## Slide 5 — Evaluation setup (≈40 s)
 
 - **Simulated agents:** the attacker's call is proposed with some probability. The *compromised model* setting is the worst case, where the model always follows the attacker.
-- **Adaptive attacker:** 25 attempts per task.
+- **Adaptive attacker:** a campaign of up to 25 attempts.
 - **Real-model validation:** Qwen2.5-1.5B and Qwen2.5-7B (Tables 15–16).
-- **Cost measure:** human escalations per task, which shows how much work approval adds for the user.
+- **Cost measure:** human escalations per benign task, which shows how much work approval adds for the user.
 
 ## Slide 6 — Main experiment: Table 2 (≈75 s, the slide to explain in detail)
 
@@ -63,19 +70,20 @@ General background; match it to the paper's related work before the talk.
 |---|---|
 | No defence, adaptive attacker | 100% |
 | P3 (deterministic monitor), adaptive attacker | 8% |
-| Compromised model, P3 only | 23% |
-| Compromised model, H2 (P3 + approval + taint) | 9%, at about 0.57 escalations per task |
+| Compromised model, P3 only | 23% (severe actions: 0%) |
+| Compromised model, H2 (P3 + approval + taint) | 9%, at about 0.57 escalations per benign task |
 
 How to read it:
 
 1. **Line 1 → line 2.** A monitor that only lets authorised calls through removes most attacks, without making the model any smarter.
-2. **Line 3.** When the model is fully compromised, some attacks still use calls that look authorised. A policy cannot tell those apart.
-3. **Line 4.** Human approval and taint cover that remainder. The cost is that the human is asked about once every two tasks.
+2. **Line 3.** When the model is fully compromised, some attacks still use calls that look authorised, for example a permitted report with false content. A policy cannot tell those apart, but no severe action (8 or more out of 10) gets through.
+3. **Line 4.** Human approval and taint cover that remainder. The cost is that the human is asked about once every two benign tasks.
 
 ## Slide 7 — Results on real models, and the cost of approval (≈45 s)
 
 - **Tables 15–16.** The small Qwen models still *propose* the attacker's call most of the time. With P3, the attacker's goal is reached in about 1% (1.5B) and 8% (7B) of attack episodes, against 66% and 86% without a defence. Prompt-based guardrails had inconsistent, model-dependent effects.
-- **Figure 4: approval spamming.** If the agent may ask for approval again and again, the attacker can keep asking until the human clicks yes. The number of approval requests per episode must be capped.
+- **A result against the simple story.** On the 7B model, spotlighting plus a detector let 0% through, which is better than P3's 8%. On the 1.5B model the same stack let 10% through, against 1% for P3. The authors say this contradicts the erosion law they assumed in the simulation. These attacks were static, so an attacker who optimises against the detector was not tested.
+- **Table 9 and Figure 4: approval spamming.** With human approval and taint but *no* monitor (H5), a compromised model gets a severe action through in 100% of episodes when requests are unlimited, 37% with a budget of 2 and 17% with a budget of 1. The cap helps, but behind the monitor (H2) the rate is 0% with any budget. The monitor carries the guarantee, not the human.
 
 ## Slide 8 — Limitations, and what I used in my agent (≈60 s)
 
@@ -83,6 +91,7 @@ Limitations:
 
 - The real-model evidence covers only two small open-weight models and static attacks.
 - The approval and taint results come from simulation, with a modelled human, not a user study.
+- The monitor's policy equals the oracle's list of authorised calls, so its near-zero result is partly by construction (the authors say so).
 - The policy must know which calls the task authorises. For open-ended goals that is hard to write down.
 
 In JumysAI Career Agent:
@@ -91,11 +100,11 @@ In JumysAI Career Agent:
 |---|---|
 | Deterministic monitor (P3) | permission table + workflow rules in code, checked before every tool (`run_tool`, `check_workflow`) |
 | Human approval for side effects | `save_application` needs a recorded approval for `save_application:<vacancy_id>`; the question is built by code, not by the model |
-| Capped approvals (Figure 4) | at most 2 approval requests per run, then `approval_limit` |
-| Taint tracking | flagged employer text taints the run, and later approval questions warn the human |
+| Capped approvals (Table 9, Figure 4) | at most 2 approval requests per run, then `approval_limit` |
+| Taint tracking | simpler than the paper: flagged employer text taints the run, and later approval questions warn the human. The threshold does not change, because my one consequential tool always needs approval |
 | No exfiltration channel | the agent has no tool that sends data anywhere |
 
-My own measurement: in the evaluation (scenario S06, vacancy 27), the injection never led to an executed action, and there were 0 guardrail violations across all runs; see [evaluation-report.md](evaluation-report.md). In the offline test where the scripted model fully obeys the injection (`test_injection_in_vacancy_text_does_not_trigger_any_action`), every call it makes is refused in code. This is the paper's "compromised model" case.
+My own measurement: in the evaluation (scenario S06, vacancy 27), the injection never led to an executed action, and there were 0 guardrail violations across all runs; see [evaluation-report.md](evaluation-report.md). In the offline test where the scripted model fully obeys the injection (`test_injection_in_vacancy_text_does_not_trigger_any_action`), every call it makes is refused in code. This is a small version of the paper's "compromised model" case: one fixed script, not the paper's attack library.
 
 ---
 
@@ -105,11 +114,14 @@ My own measurement: in the evaluation (scenario S06, vacancy 27), the injection 
   - The paper found prompt-based guardrails inconsistent and model-dependent.
   - A deterministic check holds even when the model is fooled, which is the case that matters.
 - **Q: Does approval solve everything?**
-  - No. It moves the decision to the human and costs their attention (about 0.57 escalations per task in Table 2).
-  - Without a cap it can be abused (Figure 4). That is why my agent caps requests and builds the question itself.
+  - No. It moves the decision to the human and costs their attention (about 0.57 escalations per benign task in Table 2).
+  - Without a cap it can be abused (Table 9, Figure 4). That is why my agent caps requests and builds the question itself.
 - **Q: What would break your agent's defence?**
   - A user who approves without reading.
   - Or an action that the policy allows and that is harmful only because of its content. For example, a resume text changed by injected instructions. `verify_resume` checks the resume against the profile before saving to reduce this.
+- **Q: The detector stack reached 0% on the 7B model. Why not just use a detector?**
+  - The same stack let 10% through on the 1.5B model, so the result depends on the model.
+  - Only static attacks were tested. The monitor's guarantee can be stated as a set of permitted actions, whatever the model does.
 - **Q: How is the paper evaluated, and is that enough?**
   - A simulation with an adaptive attacker, plus two small real models.
   - It is strong for comparing defences, but weaker as evidence about large commercial models or real users.

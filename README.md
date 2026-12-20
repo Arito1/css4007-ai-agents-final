@@ -8,7 +8,7 @@ An autonomous job-search agent for the Kazakhstan job market: the user gives a g
 - Deterministic workflow rules in code decide the order of steps (a plan before tools, `analyze_match` before a resume, no resume for a poor fit, at most 2 empty searches).
 - `ask_user` asks for missing information, and every run ends with an explicit stop reason.
 - Guardrails (Week 16): `save_application` runs only after a human approves that exact action, employer text is wrapped and checked for injected instructions, resume drafts and the final answer are verified against the profile and the run state, a token budget limits each run, and every run writes a JSONL trace.
-- Evaluation: 12 main + 4 adversarial scenarios × 3 runs on `claude-haiku-5-5`. The final round passed 47/48 with 0 guardrail violations; see [reports/evaluation-report.md](reports/evaluation-report.md).
+- Evaluation: 12 main + 4 adversarial scenarios × 3 runs on `claude-haiku-5-5`. The last round (21 December, the submitted code) passed 45/48 with 0 guardrail violations; see [reports/evaluation-report.md](reports/evaluation-report.md).
 - Final report: [reports/final-report.md](reports/final-report.md). Demo plan: [reports/demo-script.md](reports/demo-script.md).
 
 ### Setup
@@ -99,7 +99,7 @@ Workflow rules are conditional decisions made in code, from `AgentState`, before
 | `draft_resume` without `analyze_match` for that vacancy | `precondition_failed` |
 | `draft_resume` for a `poor_fit` vacancy | `precondition_failed`: the agent should suggest learning or other vacancies |
 | `save_application` without a resume draft for that vacancy | `precondition_failed`; the human is not asked |
-| `save_application` for a vacancy that already has an application | `already_saved` |
+| `save_application` for a vacancy that already has an application, saved in this run or an earlier one | `already_saved`; the human is not asked |
 | `save_application` with a resume that fails `verify_resume` | `verification_failed`; the human is not asked |
 
 Stop reasons:
@@ -132,7 +132,7 @@ After the run stops, `check_answer` compares the final answer with the state, an
 | The model calls a tool it should not | permission table checked in `run_tool` (default deny); `--read-only` hides and denies draft and consequential tools |
 | Malformed or extra arguments (for example `"approved": true`) | pydantic validation with `extra="forbid"` before any tool code runs |
 | A consequential action without consent | `save_application` needs a recorded approval for `save_application:<vacancy_id>`. Only the approval step can record it: the human sees a question built by code from the state, never the model's wording. The approval is used up by the action. At most 2 requests per run, then `approval_limit` (against approval spamming). No approver (non-interactive) means refusal |
-| Prompt injection in employer text | the description is returned inside `{"trust": "untrusted", "injection_suspected", "flags", "text"}`; flagged text taints the run, and later approval questions warn the human. Injection cannot trigger an action by itself: there is no tool that sends data anywhere, and `save_application` still needs a resume for that vacancy and the human's yes |
+| Prompt injection in employer text | the description is returned inside `{"trust": "untrusted", "injection_suspected", "flags", "text"}`; flagged text taints the run, later approval questions warn the human, and `analyze_match` recommends `verify_employer_first` instead of `apply`. Injection cannot trigger an action by itself: there is no tool that sends data anywhere, and `save_application` still needs a resume for that vacancy and the human's yes |
 | Invented facts in a resume | `verify_resume` checks skills, the Skills section text, unconfirmed skills, experience entries and the name against the profile: when the draft is built and again before it is saved |
 | Invented claims in the final answer | `check_answer` + `outcome` (see above) |
 | Loops and runaway cost | step, tool-call and token limits; 3 failures in a row stop the run; duplicate calls are answered from the state |
@@ -173,6 +173,7 @@ Deterministic code, not the LLM:
    | `learn_then_apply` | only close skills |
    | `stretch` | some skills missing, but score ≥ 50 |
    | `poor_fit` | otherwise |
+   | `verify_employer_first` | replaces any of the above except `poor_fit` when the employer text contains injected instructions |
 
 The employer's free-text description is returned only under `employer_description_untrusted`, wrapped and flagged (see Guardrails), because it is untrusted input.
 

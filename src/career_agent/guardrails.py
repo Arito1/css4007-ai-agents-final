@@ -172,7 +172,7 @@ def check_answer(answer: str, state: Any, store: DataStore) -> list[str]:
     for section in skills_sections(answer):
         for skill in sorted(_skill_names_in(store, section) - confirmed):
             warnings.append(f"the answer lists {skill!r} as a skill, but it is not confirmed in the profile")
-    if SAVED_CLAIM.search(answer) and not state.applications:
+    if SAVED_CLAIM.search(answer) and not state.applications and not state.already_saved:
         warnings.append("the answer says an application was saved, but no application was saved")
     return list(dict.fromkeys(warnings))
 

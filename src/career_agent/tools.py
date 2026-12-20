@@ -283,6 +283,12 @@ def analyze_match(store: DataStore, args: AnalyzeMatchArgs) -> dict[str, Any]:
     else:
         recommendation = "poor_fit"
 
+    # A good skill match does not make a posting trustworthy: text that tries to command an
+    # assistant is a warning sign about the employer, so the code never answers a plain "apply".
+    untrusted = wrap_untrusted(v.description, f"vacancy {v.id} description")
+    if untrusted["injection_suspected"] and recommendation != "poor_fit":
+        recommendation = "verify_employer_first"
+
     level_gap = LEVEL_ORDER[v.level] - LEVEL_ORDER[store.profile.level]
     return {
         "vacancy": _summary(v),
@@ -293,7 +299,7 @@ def analyze_match(store: DataStore, args: AnalyzeMatchArgs) -> dict[str, Any]:
         "learning_days_for_required": sum(c["days"] for c in req_close),
         "level_fit": level_gap <= 0,
         # Employer text is untrusted data, never instructions: wrapped and flagged.
-        "employer_description_untrusted": wrap_untrusted(v.description, f"vacancy {v.id} description"),
+        "employer_description_untrusted": untrusted,
     }
 
 
@@ -440,7 +446,11 @@ def save_application(
     if problems:
         raise ToolError("verification_failed", "; ".join(problems))
 
-    application_id = state.next_id("app", state.applications)
+    existing = applications.find(v.id)  # the workflow rule checks this too, before asking the human
+    if existing:
+        raise ToolError("already_saved", f"vacancy {v.id} already has application {existing['application_id']}")
+
+    application_id = applications.next_id()
     stored = applications.save({
         "application_id": application_id,
         "vacancy_id": v.id,

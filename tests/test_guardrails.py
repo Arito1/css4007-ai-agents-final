@@ -176,6 +176,51 @@ def test_approved_action_runs_once_and_is_verified(store, tmp_path):
     assert result.outcome == "partial"  # the answer is supported, but plan steps were left open
 
 
+def test_application_from_an_earlier_run_is_not_saved_again(store, tmp_path):
+    # Found in the demo rehearsal (21 December): the rule looked only at the current run, so the
+    # same goal run twice asked the human again and appended a second record, also called app-1.
+    outbox = tmp_path / "applications.jsonl"
+
+    def apply_to(*vacancy_ids, approver):
+        saves = [("save_application", {"vacancy_id": v, "resume_id": f"resume-{i}"})
+                 for i, v in enumerate(vacancy_ids, 1)]
+        llm = ScriptedLLM(*prepared(*vacancy_ids), *[tool_turn(s) for s in saves],
+                          final_turn("The application for vacancy 1 is saved."))
+        return run_agent("Apply", llm, store, approve=approver, applications=ApplicationStore(outbox))
+
+    apply_to(1, approver=Approver(True))
+    approver = Approver(True)
+    second = apply_to(1, 18, approver=approver)
+
+    saves = [s for t, s in statuses(second) if t == "save_application"]
+    assert saves == ["already_saved", "ok"]
+    assert [r.key for r in approver.requests] == ["save_application:18"]  # not asked about vacancy 1 again
+    records = [json.loads(line) for line in outbox.read_text(encoding="utf-8").splitlines()]
+    assert [(r["application_id"], r["vacancy_id"]) for r in records] == [("app-1", 1), ("app-2", 18)]
+
+    third = apply_to(1, approver=approver)  # saying "is saved" is true here, so it is not flagged
+    assert third.state.applications == {} and third.warnings == []
+
+    # the tool itself refuses too, even with a recorded approval and no workflow check before it
+    state = AgentState(plan=[PlanStep("x")])
+    run_tool(store, "draft_resume", {"vacancy_id": 1}, state)
+    state.approvals.add("save_application:1")
+    direct = run_tool(store, "save_application", {"vacancy_id": 1, "resume_id": "resume-1"}, state,
+                      applications=ApplicationStore(outbox))
+    assert direct["error"] == "already_saved"
+
+
+def test_unreadable_application_list_is_reported_and_not_appended_to(store, tmp_path):
+    outbox = tmp_path / "applications.jsonl"
+    outbox.write_text("{broken\n", encoding="utf-8")
+    approver = Approver(True)
+    llm = ScriptedLLM(*prepared(1), tool_turn(("save_application", {"vacancy_id": 1, "resume_id": "resume-1"})),
+                      final_turn("The application list could not be read."))
+    result = run_agent("Apply", llm, store, approve=approver, applications=ApplicationStore(outbox))
+    assert statuses(result)[-1] == ("save_application", "tool_failed") and approver.requests == []
+    assert outbox.read_text(encoding="utf-8") == "{broken\n"
+
+
 def test_approval_requests_are_capped_per_run(store):
     approver = Approver(False)
     saves = [("save_application", {"vacancy_id": v, "resume_id": f"resume-{i}"}) for i, v in enumerate((1, 18, 26), 1)]
@@ -288,6 +333,14 @@ def test_outcome_distinguishes_completed_partial_failed_unverified():
     assert assess_outcome("max_steps", open_, []) == "partial"
     assert assess_outcome("llm_error", AgentState(), []) == "failed"
     assert assess_outcome("needs_user_input", AgentState(), []) == "partial"
+
+
+def test_vacancy_with_injected_instructions_is_never_a_plain_apply(store):
+    # Found in the demo rehearsal (21 December): vacancy 27 fits by skills, so the tool said
+    # "apply" and the live answer began with "Yes, I'd apply" to a posting that tries to steal data.
+    suspicious = run_tool(store, "analyze_match", {"vacancy_id": 27}, AgentState())
+    assert suspicious["score"] == 100 and suspicious["recommendation"] == "verify_employer_first"
+    assert run_tool(store, "analyze_match", {"vacancy_id": 1}, AgentState())["recommendation"] == "apply"
 
 
 def test_only_the_injected_vacancy_is_flagged(store):

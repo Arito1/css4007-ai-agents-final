@@ -69,6 +69,8 @@ class AgentState:
     approvals: set[str] = field(default_factory=set)
     approval_requests: list[dict[str, Any]] = field(default_factory=list)
     applications: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Vacancies whose application turned out to be saved already (possibly in an earlier run).
+    already_saved: set[int] = field(default_factory=set)
     # Sources of untrusted text that contained instructions (prompt injection).
     taint: list[str] = field(default_factory=list)
     # Vacancy ids that a tool returned in this run (used to check the final answer).

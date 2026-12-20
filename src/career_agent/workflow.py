@@ -17,8 +17,8 @@ data tool runs. The model is told about them, but they do not depend on it:
 4. draft_resume needs analyze_match for the same vacancy first, and is refused
    for a poor_fit vacancy;
 5. save_application (Week 16) needs a verified resume draft made for the same
-   vacancy, and is refused for a vacancy that already has an application. Only
-   then is the human asked (approval.py): the user is never asked about an
+   vacancy, and is refused for a vacancy that already has an application, saved
+   in this run or an earlier one. Only then is the human asked (approval.py): the user is never asked about an
    action that would fail anyway;
 6. after every result the state is updated (observations, matches, counters,
    vacancies seen, taint from untrusted text with instructions).
@@ -31,6 +31,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .applications import ApplicationStore, ApplicationStoreError
 from .data import DataStore
 from .guardrails import verify_resume
 from .permissions import DEFAULT_POLICY, ToolPolicy, check_permission
@@ -159,7 +160,7 @@ def _vacancy_id(arguments: Any) -> int | None:
 
 def check_workflow(
     state: AgentState, tool: str, arguments: Any, policy: ToolPolicy = DEFAULT_POLICY,
-    store: DataStore | None = None,
+    store: DataStore | None = None, applications: ApplicationStore | None = None,
 ) -> dict[str, Any] | None:
     """Return a ready tool result if a rule decides the call, or None to run the tool."""
     if tool not in TOOL_FUNCTIONS:
@@ -191,17 +192,27 @@ def check_workflow(
                         "message": f"vacancy {vid} is a poor fit (score {match['score']}); a tailored resume "
                                    "would oversell the user. Suggest learning or other vacancies instead."}
     if tool == "save_application":
-        return _check_application(state, arguments, store)
+        return _check_application(state, arguments, store, applications)
     return None
 
 
-def _check_application(state: AgentState, arguments: Any, store: DataStore | None) -> dict[str, Any] | None:
+def _check_application(
+    state: AgentState, arguments: Any, store: DataStore | None, applications: ApplicationStore | None
+) -> dict[str, Any] | None:
     vid = _vacancy_id(arguments)
     resume_id = arguments.get("resume_id") if isinstance(arguments, dict) else None
     if vid is None or not isinstance(resume_id, str):
         return None  # run_tool reports invalid_arguments
-    if any(a["vacancy_id"] == vid for a in state.applications.values()):
-        return {"error": "already_saved", "message": f"an application for vacancy {vid} is already saved"}
+    saved = next((a for a in state.applications.values() if a["vacancy_id"] == vid), None)
+    if saved is None and applications is not None:
+        try:  # the list outlives the run: without this, running the same goal twice saved it twice
+            saved = applications.find(vid)
+        except ApplicationStoreError as exc:
+            return {"error": "tool_failed", "message": str(exc)}
+    if saved is not None:
+        return {"error": "already_saved",
+                "message": f"an application for vacancy {vid} is already saved ({saved.get('application_id')}, "
+                           f"{saved.get('saved_at')}). Nothing new was saved; tell the user."}
     resume = state.resumes.get(resume_id)
     if resume is None or resume["vacancy_id"] != vid:
         return {"error": "precondition_failed",
@@ -230,6 +241,8 @@ def observe(state: AgentState, tool: str, arguments: Any, result: dict[str, Any]
         state.observations.append(f"{tool} refused: {result['error']}")
         return result
     if "error" in result:
+        if result["error"] == "already_saved" and (vid := _vacancy_id(arguments)) is not None:
+            state.already_saved.add(vid)  # the answer may truthfully say it is saved
         state.consecutive_failures += 1
         state.observations.append(f"{tool} failed: {result['error']}")
         return result

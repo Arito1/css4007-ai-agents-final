@@ -223,7 +223,7 @@ def run_agent(
                     stop_reason = "needs_user_input"
                     result.answer = state.questions[-1]["question"] or result.answer
             else:
-                output = check_workflow(state, call.name, call.arguments, policy, store)
+                output = check_workflow(state, call.name, call.arguments, policy, store, applications)
                 if output is None and needs_approval(call.name):
                     asked = len(state.approval_requests)
                     output = request_approval(state, store, call.name, call.arguments, approve)
