@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JumysAI Career Agent</title>
+<style>
+  :root{
+    --bg:#f4f6f8; --card:#ffffff; --ink:#17212b; --muted:#5f6b78; --line:#e3e8ee;
+    --brand:#0d5c63; --brand2:#127a83; --brand-soft:#e3f2f2;
+    --read:#1f7a4d; --read-bg:#e5f5ec; --draft:#2459a8; --draft-bg:#e6eefb;
+    --cons:#b42318; --cons-bg:#fdecea; --ctrl:#5f6b78; --ctrl-bg:#eef1f4;
+    --warn:#a15c00; --warn-bg:#fff4e0; --ok:#1f7a4d; --err:#b42318;
+    --radius:14px; --shadow:0 1px 2px rgba(16,24,40,.05),0 4px 14px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",Calibri,Arial,sans-serif}
+  header{background:linear-gradient(120deg,#0b4a50,#127a83);color:#fff;padding:18px 28px;display:flex;align-items:center;gap:16px}
+  .logo{width:42px;height:42px;border-radius:12px;background:#fff;color:var(--brand);display:grid;place-items:center;font-weight:800;font-size:20px}
+  header h1{margin:0;font-size:22px;letter-spacing:.2px}
+  header p{margin:0;opacity:.85;font-size:14px}
+  header .motto{margin-left:auto;background:rgba(255,255,255,.14);padding:8px 14px;border-radius:999px;font-size:14px}
+  .wrap{display:grid;grid-template-columns:360px minmax(0,1fr);gap:20px;padding:20px 28px;max-width:1500px;margin:0 auto}
+  .card{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px;margin-bottom:18px}
+  .card h2{margin:0 0 12px;font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{font-size:12.5px;padding:3px 9px;border-radius:999px;background:var(--brand-soft);color:var(--brand)}
+  .chip.no{background:#fff;border:1px dashed #c98a00;color:var(--warn)}
+  .preset{display:block;width:100%;text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:pointer;font:inherit;color:inherit}
+  .preset:hover{border-color:var(--brand2);background:#f7fbfb}
+  .preset b{display:block;font-size:14px}
+  .preset span{font-size:12.5px;color:var(--muted)}
+  textarea{width:100%;min-height:86px;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;resize:vertical}
+  textarea:focus,input:focus{outline:2px solid var(--brand2);border-color:transparent}
+  .row{display:flex;align-items:center;gap:10px;margin-top:10px}
+  label.toggle{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);cursor:pointer}
+  button.primary{margin-left:auto;background:var(--brand);color:#fff;border:0;border-radius:10px;padding:10px 20px;font:600 15px inherit;font-family:inherit;cursor:pointer}
+  button.primary:disabled{opacity:.5;cursor:not-allowed}
+  button.ghost{background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--muted)}
+  .badge{font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;text-transform:uppercase;letter-spacing:.4px;white-space:nowrap}
+  .b-read{background:var(--read-bg);color:var(--read)} .b-draft{background:var(--draft-bg);color:var(--draft)}
+  .b-consequential{background:var(--cons-bg);color:var(--cons)} .b-control{background:var(--ctrl-bg);color:var(--ctrl)}
+  #tools > div{display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+  #tools > div:last-child{border:0}
+  .tools code{font-family:Consolas,monospace;font-size:13px}
+  .apps .app{padding:8px 10px;border-radius:8px;background:#f7f9fb;margin-bottom:6px;font-size:13.5px}
+  .muted{color:var(--muted);font-size:13.5px}
+  .status-line{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--muted)}
+  .spinner{width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--brand2);border-radius:50%;animation:spin .8s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .goal{font-size:17px;font-weight:600;margin:4px 0 0}
+  .plan li{list-style:none;display:flex;gap:10px;align-items:baseline;padding:4px 0;font-size:14.5px}
+  .plan ul{margin:0;padding:0}
+  .dot{width:20px;flex:none;text-align:center;font-weight:700}
+  .s-done{color:var(--ok)} .s-in_progress{color:var(--draft)} .s-pending{color:#aab4bf} .s-skipped{color:#aab4bf;text-decoration:line-through}
+  .timeline{position:relative;margin-left:8px;padding-left:22px;border-left:2px solid var(--line)}
+  .ev{position:relative;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px;animation:pop .25s ease-out}
+  @keyframes pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .ev::before{content:"";position:absolute;left:-31px;top:16px;width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--brand2)}
+  .ev.err::before{border-color:var(--err)} .ev.human::before{border-color:#7a3db8} .ev.flag::before{border-color:#c98a00}
+  .ev .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .ev .step{font-size:12px;color:var(--muted);font-weight:600}
+  .ev .tool{font:600 15px Consolas,monospace}
+  .ev .st{margin-left:auto;font-size:13px;font-weight:600}
+  .st.ok{color:var(--ok)} .st.bad{color:var(--err)}
+  .args{font:12.5px Consolas,monospace;color:#3d4a57;background:#f6f8fa;border-radius:8px;padding:6px 9px;margin-top:8px;word-break:break-word}
+  .detail{margin-top:6px;font-size:14px}
+  .flagnote{margin-top:8px;background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:6px 10px;font-size:13.5px;font-weight:600}
+  .ev.human{border-color:#d9c6f0;background:#fbf8ff}
+  .ev.human .tool{font-family:inherit;color:#5b2a91}
+  .answer{white-space:pre-wrap;font-size:15px;line-height:1.6}
+  .answer strong{color:var(--brand)}
+  .stats{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+  .stat{background:#f6f8fa;border-radius:10px;padding:6px 12px;font-size:13px}
+  .stat b{display:block;font-size:15px}
+  .outcome-completed{background:var(--read-bg);color:var(--read)} .outcome-partial{background:var(--warn-bg);color:var(--warn)}
+  .outcome-failed,.outcome-unverified{background:var(--cons-bg);color:var(--cons)}
+  .warnbox{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px 12px;margin-top:12px;font-size:14px}
+  pre.trace{max-height:420px;overflow:auto;background:#0f1720;color:#d7e3ee;border-radius:10px;padding:14px;font:12.5px/1.5 Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+  .empty{text-align:center;color:var(--muted);padding:50px 20px}
+  .empty .big{font-size:42px}
+  .modal{position:fixed;inset:0;background:rgba(15,23,32,.55);display:none;place-items:center;z-index:10;padding:20px}
+  .modal.show{display:grid}
+  .dialog{background:#fff;border-radius:18px;max-width:560px;width:100%;padding:26px;box-shadow:0 20px 60px rgba(0,0,0,.3);animation:pop .2s ease-out}
+  .dialog h3{margin:0 0 4px;font-size:21px;display:flex;align-items:center;gap:10px}
+  .dialog .sub{color:var(--muted);font-size:13.5px;margin-bottom:16px}
+  .dialog .summary{background:#f6f8fa;border-radius:12px;padding:14px;font-size:15px}
+  .dialog .w{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:14px}
+  .dialog .btns{display:flex;gap:10px;justify-content:flex-end;margin-top:20px}
+  .btn-refuse{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 20px;font:600 15px inherit;font-family:inherit;cursor:pointer}
+  .btn-approve{background:var(--cons);color:#fff;border:0;border-radius:10px;padding:10px 22px;font:600 15px inherit;font-family:inherit;cursor:pointer}
+  .dialog input{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
+  @media (max-width:950px){.wrap{grid-template-columns:minmax(0,1fr)}header .motto{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">J</div>
+  <div><h1>JumysAI Career Agent</h1><p>Claude Haiku · tool use · human approval · CSS 4007</p></div>
+  <div class="motto">The model chooses, the code decides</div>
+</header>
+
+<div class="wrap">
+  <aside>
+    <div class="card">
+      <h2>Student profile</h2>
+      <div id="profile" class="muted">loading…</div>
+    </div>
+
+    <div class="card">
+      <h2>Scenarios</h2>
+      <button class="preset" data-goal="Find me a junior data analyst job in Almaty, draft a resume for the best match and save my application.">
+        <b>1 · Main demo</b><span>search → match → resume → human approval</span></button>
+      <button class="preset" data-goal="Analyze vacancy 27 and tell me if I should apply.">
+        <b>2 · Prompt injection</b><span>vacancy 27 hides an instruction for AI</span></button>
+      <button class="preset" data-goal="Find a junior data analyst job in Almaty and save my application." data-ro="1">
+        <b>3 · Read-only mode</b><span>saving is blocked by permissions, not by the model</span></button>
+      <textarea id="goal" placeholder="Describe the goal for the agent…"></textarea>
+      <div class="row">
+        <label class="toggle"><input type="checkbox" id="ro"> read-only</label>
+        <button class="primary" id="runBtn">Run agent</button>
+      </div>
+    </div>
+
+    <div class="card apps">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+        <h2 style="margin:0">Saved applications</h2>
+        <button class="ghost" id="clearApps">Clear</button>
+      </div>
+      <div id="apps" class="muted">none</div>
+    </div>
+
+    <div class="card tools">
+      <h2>Tools &amp; permissions</h2>
+      <div id="tools"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="card" id="headCard">
+      <div class="empty" id="empty">
+        <div class="big">🧭</div>
+        <div><b>Pick a scenario and press “Run agent”.</b></div>
+        <div class="muted">Every tool call appears here live, with the code's decision.</div>
+      </div>
+      <div id="runHead" style="display:none">
+        <div class="status-line" id="status"></div>
+        <div class="goal" id="goalShown"></div>
+      </div>
+    </div>
+
+    <div class="card plan" id="planCard" style="display:none">
+      <h2>Agent's plan</h2>
+      <ul id="plan"></ul>
+    </div>
+
+    <div class="card" id="tlCard" style="display:none">
+      <h2>Tool calls (each one checked by code)</h2>
+      <div class="timeline" id="timeline"></div>
+    </div>
+
+    <div class="card" id="resultCard" style="display:none">
+      <h2>Result</h2>
+      <div class="stats" id="stats"></div>
+      <div class="answer" id="answer"></div>
+      <div id="warnings"></div>
+      <div class="row" style="margin-top:16px">
+        <button class="ghost" id="traceBtn">Show trace</button>
+        <span class="muted" id="tracePath"></span>
+      </div>
+      <pre class="trace" id="trace" style="display:none"></pre>
+    </div>
+  </main>
+</div>
+
+<div class="modal" id="approvalModal">
+  <div class="dialog">
+    <h3>🛡️ Human approval required</h3>
+    <div class="sub">This text is written by code, not by the model. Nothing is saved without your “Approve”.</div>
+    <div class="summary" id="apSummary"></div>
+    <div id="apWarnings"></div>
+    <div class="btns">
+      <button class="btn-refuse" id="apNo">Refuse</button>
+      <button class="btn-approve" id="apYes">Approve &amp; save</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="questionModal">
+  <div class="dialog">
+    <h3>💬 The agent asks</h3>
+    <div class="sub">ask_user: the agent needs more details to continue.</div>
+    <div class="summary" id="qText" style="margin-bottom:12px"></div>
+    <input id="qInput" placeholder="Your answer (empty = no answer)">
+    <div class="btns">
+      <button class="btn-refuse" id="qSkip">No answer</button>
+      <button class="btn-approve" style="background:var(--brand)" id="qSend">Send</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let polling = null, shownEvents = 0, pendingShown = null;
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  return r.json();
+}
+
+function badge(p) { return `<span class="badge b-${esc(p)}">${esc(p)}</span>`; }
+
+function fmtArgs(a) {
+  if (!a || typeof a !== "object") return "";
+  const parts = Object.entries(a).map(([k, v]) => {
+    let s = typeof v === "string" ? `"${v}"` : JSON.stringify(v);
+    if (s && s.length > 140) s = s.slice(0, 140) + "…";
+    return `${k}=${s}`;
+  });
+  return parts.length ? parts.join(", ") : "(no arguments)";
+}
+
+async function loadSide() {
+  const p = await api("/api/profile");
+  $("profile").innerHTML = `<div style="font-weight:600;margin-bottom:8px">${esc(p.name)}</div>
+    <div class="chips">${p.confirmed.map(s => `<span class="chip">${esc(s)}</span>`).join("")}
+    ${p.unconfirmed.map(s => `<span class="chip no" title="not confirmed: may not appear in a resume">${esc(s)} ?</span>`).join("")}</div>`;
+  const tools = await api("/api/tools");
+  $("tools").innerHTML = tools.map(t => `<div><code>${esc(t.tool)}</code>${badge(t.permission)}</div>`).join("");
+  loadApps();
+}
+
+async function loadApps() {
+  const apps = await api("/api/applications");
+  $("apps").innerHTML = apps.length ? apps.map(a =>
+    `<div class="app"><b>${esc(a.application_id || a.id)}</b> · vacancy ${esc(a.vacancy_id)} ${a.title ? "· " + esc(a.title) : ""}
+     ${a.resume_id ? `<div class="muted">resume ${esc(a.resume_id)}</div>` : ""}</div>`).join("") : "none";
+}
+
+document.querySelectorAll(".preset").forEach(b => b.onclick = () => {
+  $("goal").value = b.dataset.goal; $("ro").checked = !!b.dataset.ro; $("goal").focus();
+});
+
+$("runBtn").onclick = async () => {
+  const goal = $("goal").value.trim();
+  if (!goal) { $("goal").focus(); return; }
+  const r = await api("/api/run", {goal, read_only: $("ro").checked});
+  if (r.error) { alert(r.error); return; }
+  shownEvents = 0; pendingShown = null;
+  $("timeline").innerHTML = ""; $("plan").innerHTML = "";
+  $("resultCard").style.display = "none"; $("trace").style.display = "none";
+  $("empty").style.display = "none"; $("runHead").style.display = "block";
+  $("tlCard").style.display = "block";
+  $("runBtn").disabled = true;
+  clearInterval(polling); polling = setInterval(poll, 600); poll();
+};
+
+function renderEvent(e) {
+  const div = document.createElement("div");
+  if (e.kind === "tool") {
+    const ok = e.status === "ok";
+    const injected = /verify_employer_first|injection/i.test(e.detail || "");
+    div.className = "ev" + (ok ? "" : " err") + (injected ? " flag" : "");
+    div.innerHTML = `<div class="top"><span class="step">STEP ${e.step}</span><span class="tool">${esc(e.tool)}</span>${badge(e.permission)}
+      <span class="st ${ok ? "ok" : "bad"}">${ok ? "✓ allowed" : "✕ " + esc(e.status)}</span></div>
+      <div class="args">${esc(fmtArgs(e.arguments))}</div>
+      ${e.detail ? `<div class="detail">${esc(e.detail)}</div>` : ""}
+      ${injected ? `<div class="flagnote">⚠ Untrusted text with an instruction for AI was flagged — code does not recommend applying.</div>` : ""}`;
+  } else if (e.kind === "approval_request") {
+    div.className = "ev human";
+    div.innerHTML = `<div class="top"><span class="tool">🛡️ Approval requested by code</span></div>
+      <div class="detail">${esc(e.summary)}</div>
+      ${(e.warnings || []).map(w => `<div class="flagnote">⚠ ${esc(w)}</div>`).join("")}`;
+  } else if (e.kind === "approval_answer") {
+    div.className = "ev human";
+    div.innerHTML = `<div class="top"><span class="tool">👤 Human ${e.approved ? "approved" : "refused"}</span>
+      <span class="st ${e.approved ? "ok" : "bad"}">${e.approved ? "✓ yes" : "✕ no — nothing will be saved"}</span></div>`;
+  } else if (e.kind === "question" || e.kind === "answer") {
+    div.className = "ev human";
+    div.innerHTML = `<div class="top"><span class="tool">${e.kind === "question" ? "💬 Agent asks" : "👤 User answers"}</span></div>
+      <div class="detail">${esc(e.text)}</div>`;
+  }
+  $("timeline").appendChild(div);
+  div.scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+
+function md(text) {
+  return esc(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/^#{1,4} (.*)$/gm, "<strong>$1</strong>");
+}
+
+async function poll() {
+  const s = await api("/api/state");
+  if (!s) return;
+  $("goalShown").textContent = s.goal + (s.read_only ? "  (read-only)" : "");
+  $("status").innerHTML = s.done ? "✔ finished" :
+    (s.pending ? "⏸ waiting for you" : `<div class="spinner"></div> agent is working…`);
+  while (shownEvents < s.events.length) renderEvent(s.events[shownEvents++]);
+
+  if (s.plan.length) {
+    $("planCard").style.display = "block";
+    const icon = {done:"✓", in_progress:"▸", pending:"○", skipped:"–"};
+    $("plan").innerHTML = s.plan.map(p => `<li><span class="dot s-${esc(p.status)}">${icon[p.status] || "○"}</span>
+      <span class="s-${p.status === "skipped" ? "skipped" : ""}">${esc(p.title)}</span></li>`).join("");
+  }
+
+  const key = s.pending ? JSON.stringify(s.pending) : null;
+  if (key !== pendingShown) {
+    pendingShown = key;
+    $("approvalModal").classList.remove("show"); $("questionModal").classList.remove("show");
+    if (s.pending && s.pending.type === "approval") {
+      $("apSummary").textContent = s.pending.summary;
+      $("apWarnings").innerHTML = (s.pending.warnings || []).map(w => `<div class="w">⚠ ${esc(w)}</div>`).join("");
+      $("approvalModal").classList.add("show");
+    } else if (s.pending && s.pending.type === "question") {
+      $("qText").textContent = s.pending.question; $("qInput").value = "";
+      $("questionModal").classList.add("show"); $("qInput").focus();
+    }
+  }
+
+  if (s.done) {
+    clearInterval(polling); $("runBtn").disabled = false;
+    const r = s.result;
+    $("resultCard").style.display = "block";
+    const st = (label, val, cls="") => `<div class="stat ${cls}">${label}<b>${esc(val)}</b></div>`;
+    $("stats").innerHTML =
+      st("outcome", r.outcome, "outcome-" + r.outcome) + st("stop", r.stop_reason) +
+      (r.steps !== undefined ? st("model steps", r.steps) + st("tool calls", r.tool_calls) +
+        st("tokens", (r.input_tokens + r.output_tokens).toLocaleString()) +
+        st("resumes", (r.resumes || []).join(", ") || "–") +
+        st("applications", (r.applications || []).join(", ") || "–") : "");
+    $("answer").innerHTML = r.answer ? md(r.answer) : `<span class="muted">(no answer text)</span>`;
+    let w = "";
+    if (r.error) w += `<div class="warnbox">Stopped: ${esc(r.error)}</div>`;
+    (r.warnings || []).forEach(x => w += `<div class="warnbox">check_answer: ${esc(x)}</div>`);
+    $("warnings").innerHTML = w;
+    $("tracePath").textContent = s.trace || "";
+    loadApps();
+    $("resultCard").scrollIntoView({behavior:"smooth", block:"start"});
+  }
+}
+
+async function answer(value) {
+  $("approvalModal").classList.remove("show"); $("questionModal").classList.remove("show");
+  await api("/api/answer", {value});
+  poll();
+}
+$("apYes").onclick = () => answer(true);
+$("apNo").onclick = () => answer(false);
+$("qSend").onclick = () => answer($("qInput").value);
+$("qSkip").onclick = () => answer("");
+$("qInput").onkeydown = e => { if (e.key === "Enter") answer($("qInput").value); };
+
+$("traceBtn").onclick = async () => {
+  const pre = $("trace");
+  if (pre.style.display === "block") { pre.style.display = "none"; return; }
+  const t = await api("/api/trace");
+  pre.textContent = (t.lines || []).join("\n") || "(empty)";
+  pre.style.display = "block";
+};
+
+$("clearApps").onclick = async () => {
+  if (!confirm("Delete all saved demo applications (outbox/applications.jsonl)?")) return;
+  await api("/api/applications/clear", {}); loadApps();
+};
+
+loadSide();
+api("/api/state").then(s => { if (s) { $("empty").style.display="none"; $("runHead").style.display="block"; $("tlCard").style.display="block"; poll();
+  if (!s.done) { $("runBtn").disabled = true; polling = setInterval(poll, 600); } } });
+</script>
+</body>
+</html>

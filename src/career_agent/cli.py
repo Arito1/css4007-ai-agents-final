@@ -7,6 +7,7 @@
     python -m career_agent tools                                               # tools and permissions
     python -m career_agent trace traces/run-20261216-101500.jsonl              # readable view of a trace
     python -m career_agent ask "What skills does a data analyst need?"         # one plain request
+    python -m career_agent web                                                 # browser demo on 127.0.0.1:8765
 """
 
 from __future__ import annotations
@@ -201,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("tools", help="list tools and their permission levels")
     trace_parser = sub.add_parser("trace", help="print a readable view of a JSONL trace")
     trace_parser.add_argument("file")
+    web_parser = sub.add_parser("web", help="browser demo of the agent on http://127.0.0.1:8765")
+    web_parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
 
     if args.command == "ask":
@@ -220,6 +223,9 @@ def main(argv: list[str] | None = None) -> int:
         return show_tools()
     if args.command == "trace":
         return show_trace(args.file)
+    if args.command == "web":
+        from .web import serve
+        return serve(args.port)
     return 2
 
 
